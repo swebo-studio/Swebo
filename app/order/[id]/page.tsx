@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import Header from "@/components/Header";
 import Link from "next/link";
 import CartClearer from "@/components/CartClearer";
+import PurchaseTracker from "@/components/PurchaseTracker";
 import { ESTIMATE_NOTE, PREORDER_STAGE, preorderEstimate } from "@/lib/preorder";
 import { orderItemImage, orderItemName } from "@/lib/orderItem";
 
@@ -12,9 +13,11 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "אישור הזמנה", robots: { index: false, follow: false } };
 
 export default async function OrderPage(
-  { params }: { params: Promise<{ id: string }> }
+  { params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ status?: string }> }
 ) {
   const { id } = await params;
+  // Set only by the payment's success redirect (/api/payment/notify)
+  const justPaid = (await searchParams).status === "success";
   const [order, configRows] = await Promise.all([
     prisma.order.findUnique({
       where: { id },
@@ -45,6 +48,13 @@ export default async function OrderPage(
     <>
       <Header />
       {isPaid && <CartClearer />}
+      {isPaid && justPaid && (
+        <PurchaseTracker
+          orderId={order.id}
+          value={order.total}
+          items={order.items.map((i) => ({ productId: i.productId ?? i.id, price: i.price, quantity: i.quantity }))}
+        />
+      )}
       <main id="main-content" className="max-w-lg mx-auto px-4 py-12 text-right" dir="rtl">
 
         {/* Hero */}

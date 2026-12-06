@@ -4,6 +4,7 @@ import { shekels } from "@/lib/collab";
 import { createHFDShipment } from "@/lib/hfd";
 import { PREORDER_STAGE } from "@/lib/preorder";
 import { orderItemName } from "@/lib/orderItem";
+import { sendMetaPurchase, type MetaBrowserContext } from "@/lib/metaCapi";
 
 /**
  * Flips an order to "paid" only if it is not paid already, and reports
@@ -19,8 +20,12 @@ export async function claimPaid(orderId: string, paymentId?: string | null): Pro
   return claimed.count > 0;
 }
 
-/** Post-payment side effects: stock, coupon, SMS (customer, admin, creator), HFD shipment. */
-export async function fulfillPaidOrder(orderId: string) {
+/**
+ * Post-payment side effects: stock, coupon, SMS (customer, admin, creator),
+ * the Meta Purchase, HFD shipment. `browser` is the paying customer's own
+ * request, when it is the payment redirect that confirmed the order.
+ */
+export async function fulfillPaidOrder(orderId: string, browser?: MetaBrowserContext) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: { items: { include: { product: true } } },
@@ -145,6 +150,13 @@ export async function fulfillPaidOrder(orderId: string) {
     }
   } catch (e) {
     console.error("[Post-payment] creator SMS failed:", order.id, e);
+  }
+
+  // 3c. Report the sale to Meta's Conversions API (a no-op until configured)
+  try {
+    await sendMetaPurchase(order, browser);
+  } catch (e) {
+    console.error("[Post-payment] Meta Purchase failed:", order.id, e);
   }
 
   // 4. Create HFD shipment — a preorder's waits until an admin releases it

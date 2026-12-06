@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Image from "next/image";
 import { useCart } from "./CartProvider";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -8,6 +8,7 @@ import CareGuideModal from "./CareGuideModal";
 import { buildWhatsAppHref } from "@/lib/whatsapp";
 import { LEGACY_FALLBACK_SIZES } from "@/lib/sizes";
 import { ESTIMATE_NOTE } from "@/lib/preorder";
+import { trackViewContent } from "@/lib/metaPixel";
 
 interface ColorImage { id: string; url: string }
 interface SizeStock { size: string; stock: number }
@@ -71,6 +72,15 @@ export default function ProductDetail({ product, sizeChart, showSizeChart = true
   const [sizesLoaded, setSizesLoaded] = useState(false);
   const [sizesFailed, setSizesFailed] = useState(false);
   const [added, setAdded] = useState(false);
+
+  // Once per product opened — not again when the colour or size changes, nor
+  // on React's development double-run of effects
+  const viewTracked = useRef("");
+  useEffect(() => {
+    if (viewTracked.current === product.id) return;
+    viewTracked.current = product.id;
+    trackViewContent({ id: product.id, nameHe: product.nameHe, price: product.price });
+  }, [product.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load size stocks when color changes. Until they arrive we render no size
   // buttons at all — falling back to XS–XXL first would flash the wrong sizes

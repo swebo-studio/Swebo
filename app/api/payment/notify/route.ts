@@ -4,6 +4,7 @@ import { verifyHypayTransaction } from "@/lib/hypay";
 import { claimPaid, fulfillPaidOrder } from "@/lib/fulfillOrder";
 import { alertStalePendingOrders } from "@/lib/pendingOrders";
 import { notifyAdmin } from "@/lib/notify";
+import { metaBrowserContext } from "@/lib/metaCapi";
 
 /**
  * HYPay redirects the customer's browser to this URL after payment.
@@ -45,7 +46,9 @@ export async function GET(req: NextRequest) {
     // killed slower chains — e.g. multi-item orders or the HFD step that
     // runs last — before SMS/HFD ever fired).
     if (claimed) {
-      after(() => fulfillPaidOrder(orderId).catch((e) =>
+      // Read now: the request is gone by the time after() runs
+      const browser = metaBrowserContext(req);
+      after(() => fulfillPaidOrder(orderId, browser).catch((e) =>
         console.error("[Post-payment] fulfillment failed:", orderId, e)
       ));
     }

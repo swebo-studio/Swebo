@@ -1,11 +1,12 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
 import { useCart } from "@/components/CartProvider";
 import Header from "@/components/Header";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { promotionPricing } from "@/lib/cartPricing";
+import { trackInitiateCheckout } from "@/lib/metaPixel";
 import { SELF_PICKUP_LOCATION, SELF_PICKUP_DEFAULT_TEXT } from "@/lib/selfPickup";
 import { scopeCoversDelivery, freeShippingLabel, isFreeShippingScope, type FreeShippingScope } from "@/lib/shippingScope";
 
@@ -32,7 +33,7 @@ interface EpostPoint {
 }
 
 export default function CheckoutPage() {
-  const { items, promotions } = useCart();
+  const { items, promotions, totalPrice } = useCart();
   const promotionRewards = promotions.applied;
   const router = useRouter();
   const [loading, setLoading] = useState(false);
@@ -62,6 +63,15 @@ export default function CheckoutPage() {
       .then((cfg: Record<string, string>) => { if (cfg["selfPickup.text"]?.trim()) setSelfPickupText(cfg["selfPickup.text"]); })
       .catch(() => {});
   }, []);
+
+  // Once per visit to checkout. The cart is read from storage after the first
+  // render, so this waits for it rather than firing on an empty cart.
+  const checkoutTracked = useRef(false);
+  useEffect(() => {
+    if (checkoutTracked.current || items.length === 0) return;
+    checkoutTracked.current = true;
+    trackInitiateCheckout(items, totalPrice);
+  }, [items, totalPrice]);
 
   async function applyCoupon() {
     if (!couponInput.trim()) return;

@@ -8,6 +8,7 @@ import { CartProvider } from "@/components/CartProvider";
 import NewsletterPopup from "@/components/NewsletterPopup";
 import AccessibilityWidget from "@/components/AccessibilityWidget";
 import SitePopups from "@/components/SitePopups";
+import MetaPixel from "@/components/MetaPixel";
 
 const heebo = Heebo({
   subsets: ["hebrew", "latin"],
@@ -68,6 +69,7 @@ export default function RootLayout({
     <html lang="he" dir="rtl" className={heebo.variable} suppressHydrationWarning>
       <body className="min-h-screen" style={{ fontFamily: "var(--font-heebo), sans-serif" }}>
         <Script id="a11y-boot" strategy="beforeInteractive" dangerouslySetInnerHTML={{ __html: A11Y_BOOT }} />
+        <MetaPixel />
         <a href="#main-content" className="skip-link">דלג לתוכן הראשי</a>
         <CartProvider>
           {children}
