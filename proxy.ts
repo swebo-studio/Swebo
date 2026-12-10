@@ -1,4 +1,6 @@
-import { auth } from "@/lib/auth";
+import { auth, adminRole } from "@/lib/auth";
+
+const ANALYTICS_PAGE = "/admin/analytics";
 import { getSiteLock } from "@/lib/siteLock.server";
 import { isLockActive, type SiteLock } from "@/lib/siteLock";
 import { NextResponse } from "next/server";
@@ -63,16 +65,24 @@ export async function proxy(req: NextRequest) {
   const isAdminArea = pathname.startsWith("/admin") && !isLoginPage;
 
   if (isAdminArea || isLoginPage) {
-    const session = await auth();
+    const role = await adminRole();
 
     // Protect all /admin/* routes — redirect to login if not authenticated
-    if (isAdminArea && !session) {
+    if (isAdminArea && !role) {
       return NextResponse.redirect(new URL("/admin-login", req.url));
     }
 
+    // An analytics-only login (the ad manager) has one page: everything else
+    // in the admin, the login page included, sends it there. Its API calls
+    // need no rule here — auth() is null for it, so every admin route refuses.
+    const home = role === "analytics" ? ANALYTICS_PAGE : "/admin";
+    if (role === "analytics" && pathname !== ANALYTICS_PAGE && !isLoginPage) {
+      return NextResponse.redirect(new URL(ANALYTICS_PAGE, req.url));
+    }
+
     // Already logged in — don't show login page again
-    if (isLoginPage && session) {
-      return NextResponse.redirect(new URL("/admin", req.url));
+    if (isLoginPage && role) {
+      return NextResponse.redirect(new URL(home, req.url));
     }
     return;
   }

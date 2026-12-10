@@ -6,7 +6,8 @@ import Header from "@/components/Header";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { promotionPricing } from "@/lib/cartPricing";
-import { trackInitiateCheckout } from "@/lib/metaPixel";
+import { trackInitiateCheckout } from "@/lib/track";
+import { recordEvent, visitForOrder } from "@/lib/visit";
 import { SELF_PICKUP_LOCATION, SELF_PICKUP_DEFAULT_TEXT } from "@/lib/selfPickup";
 import { scopeCoversDelivery, freeShippingLabel, isFreeShippingScope, type FreeShippingScope } from "@/lib/shippingScope";
 
@@ -204,6 +205,7 @@ export default function CheckoutPage() {
           deliveryMode,
           pudoCodeDestination: deliveryMode === "epost" ? selectedPoint!.n_code : undefined,
           pudoPointName: deliveryMode === "epost" ? selectedPoint!.name : undefined,
+          visit: visitForOrder(),
           cartItems: items.map((i) => ({
             productId: i.productId,
             quantity: i.quantity,
@@ -235,7 +237,10 @@ export default function CheckoutPage() {
         router.push(`/order/${order.id}`);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "שגיאה, נסה שנית");
+      const message = err instanceof Error ? err.message : "שגיאה, נסה שנית";
+      setError(message);
+      // A checkout that fails here is a lost sale: it goes on the analytics page's issues
+      recordEvent("checkout_error", { data: { message } });
     } finally {
       setLoading(false);
     }

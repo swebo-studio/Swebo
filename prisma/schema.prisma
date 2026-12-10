@@ -147,10 +147,17 @@ model Order {
   /// payment redirect, a preorder release and the admin's button never ship
   /// it twice. Cleared again when HFD refuses, so it can be retried.
   hfdSentAt           DateTime?
+  /// The storefront visit the order was placed in (AnalyticsEvent.sessionId),
+  /// where that visit came from, and "mobile" | "desktop" — for the analytics
+  /// page's conversion and revenue-by-source figures. null on older orders.
+  visitId             String?
+  visitSource         String?
+  device              String?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 
   @@index([collabCode])
+  @@index([createdAt])
 }
 
 model OrderItem {
@@ -187,6 +194,9 @@ model AdminPhone {
   /// Gets the "new order" SMS (and other order alerts). When no number has
   /// this on, those texts fall back to ADMIN_PHONE.
   orderSms  Boolean  @default(false)
+  /// "admin" = the whole admin · "analytics" = only /admin/analytics (e.g. the
+  /// ad manager): no orders, customers or settings, and no admin texts.
+  role      String   @default("admin")
   createdAt DateTime @default(now())
 }
 
@@ -364,4 +374,48 @@ model Page {
   sortOrder Int      @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+/// One thing a storefront visitor did, for the analytics page. No personal
+/// data: the ids are random and live in the visitor's browser.
+model AnalyticsEvent {
+  id        String   @id @default(cuid())
+  /// pageview | view_content | add_to_cart | initiate_checkout | vitals |
+  /// client_error | checkout_error | not_found | server_error | payment_issue
+  type      String
+  /// One visit: ends after 30 minutes without activity
+  sessionId String?
+  /// The browser across visits
+  visitorId String?
+  /// Where the visit came from: meta | google | organic | direct
+  source    String?
+  /// The referring site or utm_source, for the breakdown under the sources
+  sourceDetail String?
+  /// mobile | desktop
+  device    String?
+  path      String?
+  productId String?
+  /// Shekels: a product's price, or the cart's value after the action
+  value     Float?
+  /// Type-specific extras (load times, an error's message…)
+  data      Json?
+  createdAt DateTime @default(now())
+
+  @@index([type, createdAt])
+  @@index([createdAt])
+  @@index([sessionId])
+}
+
+/// What admins changed in the store — prices, products and collections,
+/// promotions, shipping, design — shown on the analytics page next to the
+/// numbers it may have moved.
+model ChangeLog {
+  id        String   @id @default(cuid())
+  /// price | product | collection | promotion | shipping | design
+  kind      String
+  /// Hebrew, one line: "מחיר X: ₪150 ← ₪120"
+  summary   String
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
 }

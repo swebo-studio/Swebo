@@ -7,7 +7,7 @@ import { SELF_PICKUP_DEFAULT_TEXT, SELF_PICKUP_LOCATION } from "@/lib/selfPickup
 import { SEO_KEYS, SEO_DEFAULTS, SEO_TITLE_LIMIT, SEO_DESCRIPTION_LIMIT } from "@/lib/seo";
 
 interface SizeRow { size: string; chest: number; waist: number; length: number }
-interface AdminPhone { id: string; phone: string; label: string | null; orderSms: boolean }
+interface AdminPhone { id: string; phone: string; label: string | null; orderSms: boolean; role: "admin" | "analytics" }
 
 const DEFAULT_SIZES: SizeRow[] = [
   { size: "S",  chest: 96,  waist: 80,  length: 68 },
@@ -28,6 +28,7 @@ export default function AdminConfigPage() {
   const [phones, setPhones] = useState<AdminPhone[]>([]);
   const [newPhone, setNewPhone] = useState("");
   const [newLabel, setNewLabel] = useState("");
+  const [newRole, setNewRole] = useState<"admin" | "analytics">("admin");
   const [phoneError, setPhoneError] = useState("");
   const [legal, setLegal] = useState({ privacy: "", terms: "" });
   const [seo, setSeo] = useState({ title: "", description: "" });
@@ -113,7 +114,7 @@ export default function AdminConfigPage() {
     const res = await fetch("/api/admin/phones", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone: newPhone.trim(), label: newLabel.trim() || undefined }),
+      body: JSON.stringify({ phone: newPhone.trim(), label: newLabel.trim() || undefined, role: newRole }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -122,6 +123,7 @@ export default function AdminConfigPage() {
     }
     setNewPhone("");
     setNewLabel("");
+    setNewRole("admin");
     fetchPhones();
   }
 
@@ -131,6 +133,16 @@ export default function AdminConfigPage() {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id, orderSms }),
+    });
+    if (!res.ok) fetchPhones();
+  }
+
+  async function changeRole(id: string, role: AdminPhone["role"]) {
+    setPhones((prev) => prev.map((p) => (p.id === id ? { ...p, role, orderSms: role === "analytics" ? false : p.orderSms } : p)));
+    const res = await fetch("/api/admin/phones", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, role }),
     });
     if (!res.ok) fetchPhones();
   }
@@ -700,6 +712,7 @@ export default function AdminConfigPage() {
         <p className="text-xs text-right mb-4" style={{ color: "var(--text-muted)" }}>
           מספרים אלו יכולים להתחבר לניהול האתר באמצעות קוד חד-פעמי שיישלח ב-SMS.
           סמנו &quot;הודעות על הזמנות&quot; כדי שהמספר יקבל SMS על כל הזמנה חדשה. אם לא סומן אף מספר, ההודעות נשלחות למספר ברירת המחדל של האתר.
+          מספר עם &quot;אנליטיקס בלבד&quot; (למשל מנהל הקמפיינים) רואה רק את עמוד האנליטיקס — בלי הזמנות, לקוחות או הגדרות. שינוי גישה חל מההתחברות הבאה של המספר.
         </p>
 
         <div className="flex flex-col gap-2 mb-4">
@@ -710,14 +723,26 @@ export default function AdminConfigPage() {
             <div key={p.id} className="flex items-center justify-between px-4 py-3 rounded-xl border" style={{ borderColor: "var(--border)" }}>
               <div className="flex items-center gap-4">
                 <button onClick={() => deletePhone(p.id)} className="text-xs hover:opacity-70" style={{ color: "var(--maroon)" }}>מחק</button>
-                <label className="flex items-center gap-1.5 text-xs cursor-pointer" style={{ color: "var(--text-muted)" }}>
-                  <input
-                    type="checkbox"
-                    checked={p.orderSms}
-                    onChange={(e) => toggleOrderSms(p.id, e.target.checked)}
-                  />
-                  הודעות על הזמנות
-                </label>
+                <select
+                  value={p.role}
+                  onChange={(e) => changeRole(p.id, e.target.value as AdminPhone["role"])}
+                  aria-label="גישה"
+                  className="text-xs px-2 py-1 rounded-lg border outline-none"
+                  style={inputStyle}
+                >
+                  <option value="admin">ניהול מלא</option>
+                  <option value="analytics">אנליטיקס בלבד</option>
+                </select>
+                {p.role === "admin" && (
+                  <label className="flex items-center gap-1.5 text-xs cursor-pointer" style={{ color: "var(--text-muted)" }}>
+                    <input
+                      type="checkbox"
+                      checked={p.orderSms}
+                      onChange={(e) => toggleOrderSms(p.id, e.target.checked)}
+                    />
+                    הודעות על הזמנות
+                  </label>
+                )}
               </div>
               <span className="font-medium text-right" style={{ color: "var(--text)" }}>
                 {p.phone}{p.label ? ` — ${p.label}` : ""}
@@ -738,6 +763,16 @@ export default function AdminConfigPage() {
           >
             הוסף
           </button>
+          <select
+            value={newRole}
+            onChange={(e) => setNewRole(e.target.value as AdminPhone["role"])}
+            aria-label="גישה"
+            className="px-3 py-2.5 rounded-xl border outline-none text-sm flex-shrink-0"
+            style={inputStyle}
+          >
+            <option value="admin">ניהול מלא</option>
+            <option value="analytics">אנליטיקס בלבד</option>
+          </select>
           <input
             type="text"
             value={newLabel}

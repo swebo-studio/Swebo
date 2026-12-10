@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
+import { logChange } from "@/lib/changeLog";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -82,5 +83,12 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     prisma.categoryProductOrder.deleteMany({ where: { categoryId: id } }),
     prisma.categoryProductOrder.createMany({ data: finalOrder.map((productId, sortOrder) => ({ categoryId: id, productId, sortOrder })) }),
   ]);
+  const added = ids.filter((pid) => !current.includes(pid)).length;
+  const removed = current.filter((pid) => !wanted.has(pid)).length;
+  if (added || removed) {
+    const category = await prisma.category.findUnique({ where: { id }, select: { nameHe: true } });
+    const parts = [added && `נוספו ${added} מוצרים`, removed && `הוסרו ${removed} מוצרים`].filter(Boolean).join(", ");
+    await logChange("collection", `קטגוריה ${category?.nameHe ?? ""}: ${parts}`);
+  }
   return NextResponse.json({ ok: true });
 }

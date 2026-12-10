@@ -11,6 +11,10 @@
     {
       "path": "/api/cron/pending-orders",
       "schedule": "0 8 * * *"
+    },
+    {
+      "path": "/api/cron/analytics-cleanup",
+      "schedule": "0 3 * * *"
     }
   ]
 }

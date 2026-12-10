@@ -161,7 +161,7 @@ export async function checkSmsBalance(): Promise<void> {
     return; // already alerted for this dip
   }
 
-  const rows = await prisma.adminPhone.findMany({ select: { phone: true } });
+  const rows = await prisma.adminPhone.findMany({ where: { role: "admin" }, select: { phone: true } });
   const phones = new Set(
     [...rows.map((r) => r.phone), process.env.ADMIN_PHONE ?? ""]
       .map((p) => p.replace(/\D/g, "").replace(/^972/, "0"))
@@ -183,7 +183,7 @@ function adminSmsText(subject: string, body: string): string {
  * never touched the setting keeps texting the number it always did.
  */
 async function orderAlertPhones(): Promise<string[]> {
-  const rows = await prisma.adminPhone.findMany({ where: { orderSms: true }, select: { phone: true } });
+  const rows = await prisma.adminPhone.findMany({ where: { orderSms: true, role: "admin" }, select: { phone: true } });
   if (rows.length > 0) return rows.map((r) => r.phone);
   return process.env.ADMIN_PHONE ? [process.env.ADMIN_PHONE] : [];
 }

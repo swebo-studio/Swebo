@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
+import { logChange } from "@/lib/changeLog";
 import { isFreeShippingScope } from "@/lib/shippingScope";
 import { BADGE_TEXT_MAX, DEFAULT_BADGE_COLOR, isBadgePosition, isBadgeSize, isHexColor } from "@/lib/promotionBadges";
 
@@ -152,6 +153,7 @@ export async function POST(req: NextRequest) {
     },
     include: { conditions: true, rewards: true, items: true },
   });
+  await logChange("promotion", `מבצע חדש: ${promotion.name}${promotion.active ? "" : " (כבוי)"}`);
   return Response.json(promotion, { status: 201 });
 }
 
@@ -180,6 +182,7 @@ export async function PUT(req: NextRequest) {
       include: { conditions: true, rewards: true, items: true },
     }),
   ]);
+  await logChange("promotion", `מבצע עודכן: ${promotion.name}${promotion.active ? "" : " (כבוי)"}`);
   return Response.json(promotion);
 }
 
@@ -190,6 +193,7 @@ export async function PATCH(req: NextRequest) {
 
   const { id, active } = await req.json();
   const promotion = await prisma.promotion.update({ where: { id }, data: { active: !!active } });
+  await logChange("promotion", promotion.active ? `מבצע הופעל: ${promotion.name}` : `מבצע כובה: ${promotion.name}`);
   return Response.json(promotion);
 }
 
@@ -198,6 +202,7 @@ export async function DELETE(req: NextRequest) {
   if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await req.json();
-  await prisma.promotion.delete({ where: { id } });
+  const deleted = await prisma.promotion.delete({ where: { id } });
+  await logChange("promotion", `מבצע נמחק: ${deleted.name}`);
   return Response.json({ ok: true });
 }

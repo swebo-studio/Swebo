@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
 import { productBadgeInput } from "@/lib/promotionBadges";
 import { preorderInput } from "@/lib/preorder";
+import { logChange, logProductChanges } from "@/lib/changeLog";
 
 /** A product's own care image: a URL, or null for the store-wide one. Undefined leaves it. */
 function careImageInput(v: unknown): string | null | undefined {
@@ -41,6 +42,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   const categoryIds: string[] = body.categoryIds ?? (body.categoryId ? [body.categoryId] : []);
   const preorder = preorderInput(body);
   if (!preorder.ok) return Response.json({ error: preorder.error }, { status: 400 });
+  const before = await prisma.product.findUnique({ where: { id }, select: { nameHe: true, price: true, comparePrice: true, active: true } });
   const product = await prisma.product.update({
     where: { id },
     data: {
@@ -61,6 +63,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     },
     include: { categories: true },
   });
+  if (before) await logProductChanges(before, product);
   return Response.json(product);
 }
 
@@ -70,6 +73,7 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
 
   const { id } = await params;
   const body = await req.json();
+  const before = await prisma.product.findUnique({ where: { id }, select: { nameHe: true, price: true, comparePrice: true, active: true } });
   const product = await prisma.product.update({
     where: { id },
     data: {
@@ -79,6 +83,7 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
       ...(body.careImage !== undefined && { careImage: careImageInput(body.careImage) }),
     },
   });
+  if (before) await logProductChanges(before, product);
   return Response.json(product);
 }
 
@@ -89,6 +94,7 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   // Past orders keep their lines: each holds its own copy of the name and
   // photo, and the database unlinks them (productId → null) on delete.
-  await prisma.product.delete({ where: { id } });
+  const deleted = await prisma.product.delete({ where: { id } });
+  await logChange("product", `מוצר נמחק: ${deleted.nameHe}`);
   return Response.json({ success: true });
 }

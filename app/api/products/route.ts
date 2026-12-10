@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
+import { ils, logChange } from "@/lib/changeLog";
 import { productBadgeInput } from "@/lib/promotionBadges";
 import { preorderInput } from "@/lib/preorder";
 
@@ -40,5 +41,6 @@ export async function POST(req: NextRequest) {
     },
     include: { categories: true },
   });
+  await logChange("product", `מוצר חדש: ${product.nameHe} (${ils(product.price)})${product.active ? "" : " — עדיין מוסתר"}`);
   return Response.json(product, { status: 201 });
 }

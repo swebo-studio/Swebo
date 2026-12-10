@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
+import { logSettingChanges } from "@/lib/changeLog";
 
 export async function GET() {
   // Returns every SiteConfig row, so it has always needed the same gate as the
@@ -21,10 +22,12 @@ export async function PUT(req: NextRequest) {
   if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
   const body: Record<string, string> = await req.json();
+  const previous = await prisma.siteConfig.findMany({ where: { key: { in: Object.keys(body) } } });
   await Promise.all(
     Object.entries(body).map(([key, value]) =>
       prisma.siteConfig.upsert({ where: { key }, update: { value }, create: { key, value } })
     )
   );
+  await logSettingChanges(Object.fromEntries(previous.map((r) => [r.key, r.value])), body);
   return Response.json({ ok: true });
 }

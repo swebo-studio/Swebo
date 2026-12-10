@@ -1,7 +1,7 @@
 "use client";
 import { createContext, useContext, useState, useEffect, ReactNode } from "react";
 import type { PromotionEvaluation } from "@/lib/promotions";
-import { trackAddToCart } from "@/lib/metaPixel";
+import { trackAddToCart } from "@/lib/track";
 
 export interface CartItem {
   productId: string;
@@ -55,7 +55,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   function addItem(item: CartItem) {
     // Here and not in the updater below, which React may run twice
-    trackAddToCart(item);
+    trackAddToCart(item, items.reduce((s, i) => s + i.price * i.quantity, 0) + item.price * item.quantity);
     setItems((prev) => {
       const existing = prev.find((i) => match(i, item));
       if (existing) {

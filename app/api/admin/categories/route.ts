@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
+import { logChange } from "@/lib/changeLog";
 
 export async function GET() {
   const session = await auth();
@@ -26,6 +27,7 @@ export async function POST(req: NextRequest) {
       productOrders: { create: ids.map((productId, i) => ({ productId, sortOrder: i })) },
     },
   });
+  await logChange("collection", `קטגוריה חדשה: ${category.nameHe}${ids.length ? ` (${ids.length} מוצרים)` : ""}`);
   return NextResponse.json(category);
 }
 
@@ -36,7 +38,9 @@ export async function PUT(req: NextRequest) {
   const { id, nameHe } = await req.json();
   const name = typeof nameHe === "string" ? nameHe.trim() : "";
   if (!id || !name) return NextResponse.json({ error: "חסר שם לקטגוריה" }, { status: 400 });
+  const before = await prisma.category.findUnique({ where: { id }, select: { nameHe: true } });
   const category = await prisma.category.update({ where: { id }, data: { nameHe: name } });
+  if (before && before.nameHe !== name) await logChange("collection", `קטגוריה שונתה: ${before.nameHe} ← ${name}`);
   return NextResponse.json(category);
 }
 
@@ -51,6 +55,7 @@ export async function PATCH(req: NextRequest) {
       prisma.category.update({ where: { id }, data: { sortOrder } })
     )
   );
+  await logChange("design", "סדר הקטגוריות באתר שונה");
   return NextResponse.json({ ok: true });
 }
 
@@ -60,6 +65,7 @@ export async function DELETE(req: NextRequest) {
   const { id } = await req.json();
   // disconnect all products from this category, then delete it
   await prisma.category.update({ where: { id }, data: { products: { set: [] } } });
-  await prisma.category.delete({ where: { id } });
+  const deleted = await prisma.category.delete({ where: { id } });
+  await logChange("collection", `קטגוריה נמחקה: ${deleted.nameHe}`);
   return NextResponse.json({ ok: true });
 }

@@ -8,7 +8,7 @@ import CareGuideModal from "./CareGuideModal";
 import { buildWhatsAppHref } from "@/lib/whatsapp";
 import { LEGACY_FALLBACK_SIZES } from "@/lib/sizes";
 import { ESTIMATE_NOTE } from "@/lib/preorder";
-import { trackViewContent } from "@/lib/metaPixel";
+import { trackViewContent } from "@/lib/track";
 
 interface ColorImage { id: string; url: string }
 interface SizeStock { size: string; stock: number }

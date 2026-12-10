@@ -9,6 +9,7 @@ import NewsletterPopup from "@/components/NewsletterPopup";
 import AccessibilityWidget from "@/components/AccessibilityWidget";
 import SitePopups from "@/components/SitePopups";
 import MetaPixel from "@/components/MetaPixel";
+import SiteAnalytics from "@/components/SiteAnalytics";
 
 const heebo = Heebo({
   subsets: ["hebrew", "latin"],
@@ -76,6 +77,7 @@ export default function RootLayout({
           <NewsletterPopup />
           <AccessibilityWidget />
           <SitePopups />
+          <SiteAnalytics />
         </CartProvider>
       </body>
     </html>

@@ -5,6 +5,7 @@ import { claimPaid, fulfillPaidOrder } from "@/lib/fulfillOrder";
 import { alertStalePendingOrders } from "@/lib/pendingOrders";
 import { notifyAdmin } from "@/lib/notify";
 import { metaBrowserContext } from "@/lib/metaCapi";
+import { recordIssue } from "@/lib/siteIssues";
 
 /**
  * HYPay redirects the customer's browser to this URL after payment.
@@ -32,6 +33,7 @@ export async function GET(req: NextRequest) {
   // leaving a field out) neither confirms the order nor fails it: it stays
   // pending, and the admins check it in Hyp.
   if (verified && !(await paymentMatchesOrder(params, orderId))) {
+    await recordIssue("payment_issue", "/api/payment/notify", { kind: "mismatch", message: "אישור תשלום שלא תואם להזמנה (מספר הזמנה או סכום)" });
     await notifyAdmin("תשלום לא תואם", `הזמנה #${orderId.slice(-6).toUpperCase()} — התקבל אישור תשלום שלא תואם להזמנה (מספר הזמנה או סכום). ההזמנה נשארה ממתינה — יש לבדוק ב-Hyp לפני שמסמנים "שולם".`).catch(() => {});
     return Response.redirect(`${origin}/order/${orderId}`);
   }

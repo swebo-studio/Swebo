@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { createHypayRedirectUrl } from "@/lib/hypay";
+import { recordIssue } from "@/lib/siteIssues";
 
 export async function POST(req: NextRequest) {
   const { orderId } = await req.json();
@@ -20,6 +21,7 @@ export async function POST(req: NextRequest) {
   });
 
   if (!redirectUrl) {
+    await recordIssue("payment_issue", "/api/payment", { kind: "init_failed", message: "לא ניתן היה לפתוח את עמוד התשלום של Hyp" });
     return Response.json({ error: "HYPay credentials not configured or signing failed" }, { status: 500 });
   }
 

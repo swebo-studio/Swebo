@@ -203,6 +203,7 @@ export async function POST(req: NextRequest) {
       couponCode: appliedCouponCode,
       collabCode: collab?.code ?? null,
       collabCommission: collab ? collabCommission(subtotal, collab.pct) : null,
+      ...visitFields(body.visit),
       ...(hasPreorder ? { orderStage: PREORDER_STAGE } : {}),
       items: {
         create: effectiveItems.map((item: CartLine) => ({
@@ -227,4 +228,15 @@ export async function POST(req: NextRequest) {
   after(() => alertStalePendingOrders().catch((e) => console.error("[Pending alert] failed:", e)));
 
   return Response.json(order, { status: 201 });
+}
+
+/** The storefront visit the order came from (lib/visit.ts visitForOrder), for the analytics page. */
+function visitFields(visit: unknown): { visitId?: string; visitSource?: string; device?: string } {
+  if (!visit || typeof visit !== "object") return {};
+  const v = visit as Record<string, unknown>;
+  return {
+    ...(typeof v.id === "string" && v.id ? { visitId: v.id.slice(0, 64) } : {}),
+    ...(["meta", "google", "organic", "direct"].includes(v.source as string) ? { visitSource: v.source as string } : {}),
+    ...(["mobile", "desktop"].includes(v.device as string) ? { device: v.device as string } : {}),
+  };
 }

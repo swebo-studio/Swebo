@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
+import { logChange } from "@/lib/changeLog";
 import { popupInput } from "@/lib/popups";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -18,6 +19,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
       where: { id },
       data: { ...input.data, ...(body.showAgain === true && { version: { increment: 1 } }) },
     });
+    await logChange("design", `הודעה קופצת עודכנה${popup.title ? `: ${popup.title}` : ""}`);
     return Response.json(popup);
   } catch {
     return Response.json({ error: "ההודעה לא נמצאה" }, { status: 404 });
@@ -33,6 +35,7 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
   if (typeof active !== "boolean") return Response.json({ error: "Invalid" }, { status: 400 });
   try {
     const popup = await prisma.sitePopup.update({ where: { id }, data: { active } });
+    await logChange("design", `הודעה קופצת ${active ? "הופעלה" : "כובתה"}${popup.title ? `: ${popup.title}` : ""}`);
     return Response.json(popup);
   } catch {
     return Response.json({ error: "ההודעה לא נמצאה" }, { status: 404 });
