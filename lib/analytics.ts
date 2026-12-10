@@ -56,6 +56,10 @@ async function headline({ from, to }: Period) {
     orders,
     revenue,
     aov: orders > 0 ? revenue / orders : null,
+    /** Paid orders that came through a tracked visit: the top of each conversion rate. */
+    trackedOrders: trackedOrdersBy(),
+    trackedOrdersMobile: trackedOrdersBy("mobile"),
+    trackedOrdersDesktop: trackedOrdersBy("desktop"),
     conversion: rate(trackedOrdersBy(), visitsBy()),
     conversionMobile: rate(trackedOrdersBy("mobile"), visitsBy("mobile")),
     conversionDesktop: rate(trackedOrdersBy("desktop"), visitsBy("desktop")),
@@ -76,10 +80,22 @@ const PAGE_KIND_SQL = `CASE
   WHEN path LIKE '/info/%' THEN 'info'
   ELSE coalesce(path, '') END`;
 
+/** Midnight in Israel at the start of the given calendar day (YYYY-MM-DD). */
+function israelMidnight(isoDay: string): Date {
+  const noon = new Date(`${isoDay}T12:00:00Z`);
+  const offset = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Jerusalem", timeZoneName: "longOffset" })
+    .formatToParts(noon).find((p) => p.type === "timeZoneName")?.value.replace("GMT", "") || "+02:00";
+  return new Date(`${isoDay}T00:00:00${offset}`);
+}
+
 export async function getAnalytics(days: RangeDays) {
   const now = new Date();
-  const period: Period = { from: new Date(now.getTime() - days * DAY), to: now };
-  const previous: Period = { from: new Date(period.from.getTime() - days * DAY), to: period.from };
+  // "7 days" = today so far plus the 6 whole days before it, from midnight, so
+  // the totals match the day-by-day rows. The comparison is the same days one
+  // period earlier, up to the same hour, so both sides cover equal time.
+  const firstDay = new Date(now.getTime() - (days - 1) * DAY).toLocaleDateString("en-CA", { timeZone: "Asia/Jerusalem" });
+  const period: Period = { from: israelMidnight(firstDay), to: now };
+  const previous: Period = { from: new Date(period.from.getTime() - days * DAY), to: new Date(now.getTime() - days * DAY) };
   const { from, to } = period;
   const abandonedBefore = new Date(Math.min(to.getTime(), now.getTime() - ABANDON_AFTER));
 
@@ -116,12 +132,28 @@ export async function getAnalytics(days: RangeDays) {
       WHERE type = 'pageview' AND "createdAt" >= ${from} AND "createdAt" < ${to}
       GROUP BY day`,
 
-    // 2. The funnel, in visits that reached each step
-    prisma.$queryRaw<{ type: string; visits: number }[]>`
-      SELECT type, count(DISTINCT "sessionId")::int AS visits
-      FROM "AnalyticsEvent"
-      WHERE type IN ('view_content', 'add_to_cart', 'initiate_checkout') AND "createdAt" >= ${from} AND "createdAt" < ${to}
-      GROUP BY type`,
+    // 2. The funnel: each visit counts at the furthest step it reached, and in
+    // every step before it. A visit that came back with a cart saved from an
+    // earlier visit and went straight to checkout still counts as "added to
+    // cart", so no step can be larger than the one above it.
+    prisma.$queryRaw<{ visits: number; viewed: number; carted: number; checkout: number; purchased: number }[]>`
+      WITH s AS (
+        SELECT "sessionId" AS sid,
+               max(CASE type WHEN 'view_content' THEN 1 WHEN 'add_to_cart' THEN 2 WHEN 'initiate_checkout' THEN 3 ELSE 0 END) AS stage
+        FROM "AnalyticsEvent"
+        WHERE "sessionId" IS NOT NULL AND type IN ('pageview', 'view_content', 'add_to_cart', 'initiate_checkout')
+          AND "createdAt" >= ${from} AND "createdAt" < ${to}
+        GROUP BY "sessionId"
+      ), paid AS (
+        SELECT DISTINCT "visitId" AS sid FROM "Order"
+        WHERE status = 'paid' AND "visitId" IS NOT NULL AND "createdAt" >= ${from} AND "createdAt" < ${to}
+      )
+      SELECT count(*)::int AS visits,
+             count(*) FILTER (WHERE s.stage >= 1 OR paid.sid IS NOT NULL)::int AS viewed,
+             count(*) FILTER (WHERE s.stage >= 2 OR paid.sid IS NOT NULL)::int AS carted,
+             count(*) FILTER (WHERE s.stage >= 3 OR paid.sid IS NOT NULL)::int AS checkout,
+             count(paid.sid)::int AS purchased
+      FROM s LEFT JOIN paid ON paid.sid = s.sid`,
     // 3. Revenue by the source of the visit the order came from
     prisma.$queryRaw<{ source: string | null; orders: number; revenue: number }[]>`
       SELECT "visitSource" AS source, count(*)::int AS orders, coalesce(sum(total), 0)::float AS revenue
@@ -250,18 +282,20 @@ export async function getAnalytics(days: RangeDays) {
     prisma.changeLog.findMany({ where: { createdAt: { gte: from, lt: to } }, orderBy: { createdAt: "desc" }, take: 200 }),
   ]);
 
-  // Visits per day, with the days nobody came filled in as zero
+  // Visits per day, with the days nobody came filled in as zero. Days before
+  // tracking began are marked unmeasured, so they never read as "no visitors".
   const dayKey = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: "Asia/Jerusalem" });
+  const firstMeasuredDay = firstEvent ? dayKey(firstEvent.createdAt) : null;
   const dailyMap = new Map(dailyRows.map((r) => [r.day, n(r.visits)]));
   const daily = Array.from({ length: days }, (_, i) => {
     const day = dayKey(new Date(to.getTime() - (days - 1 - i) * DAY));
-    return { day, visits: dailyMap.get(day) ?? 0 };
+    return { day, visits: dailyMap.get(day) ?? 0, measured: firstMeasuredDay != null && day >= firstMeasuredDay };
   });
 
   const visitsBySource = Object.fromEntries(SOURCES.map((s) => [s, 0])) as Record<Source, number>;
   for (const r of sourceRows) if (r.source && r.source in visitsBySource) visitsBySource[r.source as Source] += n(r.visits);
 
-  const funnelStep = (t: string) => n(funnelRows.find((r) => r.type === t)?.visits);
+  const f = funnelRows[0];
   const trackedPurchases = revenueBySourceRows.filter((r) => r.source).reduce((s, r) => s + n(r.orders), 0);
 
   // Stock: sizes sold out or running low, per product and colour
@@ -285,7 +319,7 @@ export async function getAnalytics(days: RangeDays) {
 
   // Viewed a lot, bought little: among the most viewed, those whose
   // view-to-purchase rate is below the store's
-  const storeRate = trackedPurchases / Math.max(1, funnelStep("view_content"));
+  const storeRate = trackedPurchases / Math.max(1, n(f?.viewed));
   const viewed = viewedRows.map((r) => ({
     productId: r.productId,
     name: r.name ?? "מוצר שנמחק",
@@ -301,6 +335,7 @@ export async function getAnalytics(days: RangeDays) {
     days,
     from,
     to,
+    previous,
     trackingSince: firstEvent?.createdAt ?? null,
     current,
     before,
@@ -310,11 +345,11 @@ export async function getAnalytics(days: RangeDays) {
       daily,
     },
     funnel: {
-      visits: current.visits,
-      viewedProduct: funnelStep("view_content"),
-      addedToCart: funnelStep("add_to_cart"),
-      startedCheckout: funnelStep("initiate_checkout"),
-      purchased: trackedPurchases,
+      visits: n(f?.visits),
+      viewedProduct: n(f?.viewed),
+      addedToCart: n(f?.carted),
+      startedCheckout: n(f?.checkout),
+      purchased: n(f?.purchased),
     },
     revenueBySource: SOURCES.map((s) => {
       const row = revenueBySourceRows.find((r) => r.source === s);

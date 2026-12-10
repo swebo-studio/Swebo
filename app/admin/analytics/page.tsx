@@ -36,6 +36,9 @@ const shortDay = (iso: string) => { const [, m, d] = iso.split("-"); return `${N
 /** A page kind's name; an address with no name stays left-to-right so its slashes read right. */
 const pageLabel = (kind: string): React.ReactNode => PAGE_LABEL[kind] ?? <span dir="ltr">{kind}</span>;
 
+const weekday = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("he-IL", { timeZone: "Asia/Jerusalem", weekday: "short" });
+const time = (d: Date) => d.toLocaleTimeString("he-IL", { timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit" });
+
 const BAR = "var(--text)";
 const MUTED = "var(--text-muted)";
 
@@ -46,6 +49,15 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
   const { current, before } = a;
   const trackingStartedInRange = !a.trackingSince || a.trackingSince > a.from;
   const issuesLogged = a.issues.events.reduce((s, e) => s + e.count, 0);
+  // Visits can be compared only when tracking already ran through the whole previous period
+  const visitsComparable = a.trackingSince != null && a.trackingSince <= a.previous.from;
+  const noVisitCompare = a.trackingSince
+    ? `אין השוואה לתקופה הקודמת: הכניסות נמדדות רק מ-${date(a.trackingSince)}`
+    : "אין השוואה לתקופה הקודמת";
+  const visitsCompare = visitsComparable ? countCompare(current.visits, before.visits, num) : noVisitCompare;
+  const convCompare = (key: RateKey) => (visitsComparable ? rateCompare(current[key], before[key]) : noVisitCompare);
+  const ordersCompare = countCompare(current.orders, before.orders, num);
+  const revenueCompare = countCompare(current.revenue, before.revenue, ils);
 
   return (
     <div className="max-w-5xl" dir="rtl">
@@ -53,7 +65,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
         <div>
           <h1 className="text-2xl font-extrabold" style={{ color: "var(--text)" }}>אנליטיקס</h1>
           <p className="text-sm mt-1" style={{ color: MUTED }}>
-            {date(a.from)} – {date(a.to)} · בהשוואה ל-{RANGE_LABEL[days]} שלפני
+            {date(a.from)} – {date(a.to)}, עד השעה {time(a.to)} · ההשוואה: {date(a.previous.from)} – {date(a.previous.to)}, עד אותה שעה
           </p>
         </div>
         <nav aria-label="טווח תאריכים" className="flex gap-1 p-1 rounded-xl border" style={{ borderColor: "var(--border)", background: "var(--cream-dark)" }}>
@@ -81,10 +93,10 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
 
       {/* ── Headline ── */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-8 mt-4">
-        <Kpi label="כניסות לאתר" value={num(current.visits)} delta={change(current.visits, before.visits)} />
-        <Kpi label="הזמנות" value={num(current.orders)} delta={change(current.orders, before.orders)} />
-        <Kpi label="הכנסות" value={ils(current.revenue)} delta={change(current.revenue, before.revenue)} />
-        <Kpi label="אחוז המרה" value={pct(current.conversion, 2)} delta={rateChange(current, before, "conversion")} />
+        <Kpi label="כניסות לאתר" value={num(current.visits)} sub={`${num(current.visitors)} גולשים שונים`} compare={visitsCompare} />
+        <Kpi label="הזמנות ששולמו" value={num(current.orders)} compare={ordersCompare} />
+        <Kpi label="הכנסות" value={ils(current.revenue)} compare={revenueCompare} />
+        <Kpi label="אחוז המרה" value={pct(current.conversion, 2)} sub={`${num(current.trackedOrders)} הזמנות מתוך ${num(current.visits)} כניסות`} compare={convCompare("conversion")} />
       </div>
 
       {/* 1. Traffic */}
@@ -98,13 +110,12 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
               rows={(Object.keys(SOURCE_LABEL) as Source[]).map((s) => ({
                 label: SOURCE_LABEL[s],
                 value: a.traffic.bySource[s],
-                text: `${num(a.traffic.bySource[s])} · ${pct(share(a.traffic.bySource[s], current.visits), 0)}`,
+                text: `${num(a.traffic.bySource[s])} כניסות · ${pct(share(a.traffic.bySource[s], current.visits), 0)} מכלל הכניסות`,
               }))}
             />
           </div>
           <div>
-            <p className="text-sm mb-3" style={{ color: MUTED }}>כניסות ביום</p>
-            <DailyChart daily={a.traffic.daily} />
+            <DailyChart daily={a.traffic.daily} trackingSince={a.trackingSince} />
           </div>
         </div>
         {a.traffic.details.length > 0 && (
@@ -118,7 +129,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
       </Section>
 
       {/* 2. Funnel */}
-      <Section n={2} title="משפך המכירה" note="כמה כניסות הגיעו לכל שלב. האחוז הקטן הוא המעבר מהשלב הקודם.">
+      <Section n={2} title="משפך המכירה" note="כמה כניסות הגיעו לכל שלב. כניסה שהגיעה לשלב מתקדם נספרת גם בשלבים שלפניו (למשל מי שחזר עם סל שמור מביקור קודם ועבר ישר לתשלום).">
         <Funnel
           steps={[
             { label: "כניסות", value: a.funnel.visits },
@@ -133,9 +144,14 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
       {/* 3. Sales */}
       <Section n={3} title="מכירות" note="הזמנות ששולמו, לפי תאריך ההזמנה. הסכומים כוללים משלוח.">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6">
-          <Kpi label="מספר הזמנות" value={num(current.orders)} delta={change(current.orders, before.orders)} />
-          <Kpi label="סך ההכנסות" value={ils(current.revenue)} delta={change(current.revenue, before.revenue)} />
-          <Kpi label="שווי הזמנה ממוצע" value={ils(current.aov)} delta={current.aov != null && before.aov ? change(current.aov, before.aov) : null} />
+          <Kpi label="מספר הזמנות" value={num(current.orders)} compare={ordersCompare} />
+          <Kpi label="סך ההכנסות" value={ils(current.revenue)} compare={revenueCompare} />
+          <Kpi
+            label="שווי הזמנה ממוצע"
+            value={ils(current.aov)}
+            sub={current.orders > 0 ? `${ils(current.revenue)} ÷ ${num(current.orders)} הזמנות` : undefined}
+            compare={before.aov == null ? "אין הזמנות בתקופה הקודמת להשוואה" : countCompare(current.aov ?? 0, before.aov, ils)}
+          />
         </div>
         <Table
           caption="הכנסות לפי מקור הכניסה שממנה הגיעה ההזמנה"
@@ -146,11 +162,11 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
       </Section>
 
       {/* 4. Conversion */}
-      <Section n={4} title="אחוז המרה" note="הזמנות ששולמו מתוך הכניסות לאתר.">
+      <Section n={4} title="אחוז המרה" note="אחוז הכניסות שהסתיימו בהזמנה ששולמה. נספרות רק הזמנות מכניסות שנמדדו.">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Kpi label="כללי" value={pct(current.conversion, 2)} sub={`${num(current.visits)} כניסות`} delta={rateChange(current, before, "conversion")} />
-          <Kpi label="מובייל" value={pct(current.conversionMobile, 2)} sub={`${num(current.visitsMobile)} כניסות`} delta={rateChange(current, before, "conversionMobile")} />
-          <Kpi label="דסקטופ" value={pct(current.conversionDesktop, 2)} sub={`${num(current.visitsDesktop)} כניסות`} delta={rateChange(current, before, "conversionDesktop")} />
+          <Kpi label="כללי" value={pct(current.conversion, 2)} sub={`${num(current.trackedOrders)} הזמנות מתוך ${num(current.visits)} כניסות`} compare={convCompare("conversion")} />
+          <Kpi label="מובייל" value={pct(current.conversionMobile, 2)} sub={`${num(current.trackedOrdersMobile)} הזמנות מתוך ${num(current.visitsMobile)} כניסות`} compare={convCompare("conversionMobile")} />
+          <Kpi label="מחשב" value={pct(current.conversionDesktop, 2)} sub={`${num(current.trackedOrdersDesktop)} הזמנות מתוך ${num(current.visitsDesktop)} כניסות`} compare={convCompare("conversionDesktop")} />
         </div>
       </Section>
 
@@ -235,14 +251,14 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
         <Table
           className="mt-6"
           caption="מהירות טעינה (הזמן עד שהתוכן הראשי מופיע)"
-          head={["עמוד", "טעינות", "ל-75% מהגולשים תוך", "איטיות"]}
+          head={["עמוד", "טעינות", "75% מהטעינות הסתיימו תוך", `איטיות (מעל ${a.issues.slowThresholdMs / 1000} שנ׳)`]}
           rows={a.issues.speed.map((s) => [
             pageLabel(s.page),
             num(s.loads),
             <span key="t" style={{ color: s.p75 != null && s.p75 > a.issues.slowThresholdMs ? "var(--maroon)" : "var(--text)", fontWeight: 700 }}>
               {s.p75 == null ? "—" : `${(s.p75 / 1000).toFixed(1)} שנ׳`}
             </span>,
-            `${num(s.slow)} (${pct(share(s.slow, s.loads), 0)})`,
+            `${num(s.slow)} מתוך ${num(s.loads)} (${pct(share(s.slow, s.loads), 0)})`,
           ])}
           empty="אין עדיין מדידות מהירות"
           foot={`טעינה "איטית" = יותר מ-${a.issues.slowThresholdMs / 1000} שניות. נמדד בעמוד הראשון של כל כניסה.`}
@@ -273,22 +289,23 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
 
 // ── Comparisons ──────────────────────────────────────────────────────────
 
-type Delta = { text: string; up: boolean } | null;
+type RateKey = "conversion" | "conversionMobile" | "conversionDesktop";
+/** A comparison with the previous period: always names the number it compares with. */
+type Compare = { change?: string; up?: boolean; against: string } | string;
 
-function change(cur: number, prev: number): Delta {
-  if (!prev) return null;
+function countCompare(cur: number, prev: number, fmt: (v: number) => string): Compare {
+  const against = `לעומת ${fmt(prev)} בתקופה הקודמת`;
+  if (!prev) return { against };
   const d = (cur - prev) / prev;
-  if (Math.abs(d) < 0.005) return { text: "ללא שינוי", up: true };
-  return { text: `${d > 0 ? "+" : ""}${(d * 100).toFixed(0)}%`, up: d > 0 };
+  if (Math.abs(d) < 0.005) return { change: "ללא שינוי", against };
+  return { change: `${d > 0 ? "+" : ""}${(d * 100).toFixed(0)}%`, up: d > 0, against };
 }
 
-/** A rate's change in percentage points, which reads truer than a percent of a percent. */
-function rateChange(cur: Headline, prev: Headline, key: "conversion" | "conversionMobile" | "conversionDesktop"): Delta {
-  const a = cur[key], b = prev[key];
-  if (a == null || b == null) return null;
-  const d = (a - b) * 100;
-  if (Math.abs(d) < 0.005) return { text: "ללא שינוי", up: true };
-  return { text: `${d > 0 ? "+" : ""}${d.toFixed(2)} נק׳`, up: d > 0 };
+function rateCompare(cur: number | null, prev: number | null): Compare {
+  if (prev == null) return "אין כניסות בתקופה הקודמת להשוואה";
+  const against = `לעומת ${pct(prev, 2)} בתקופה הקודמת`;
+  if (cur == null || Math.abs(cur - prev) < 0.00005) return { change: "ללא שינוי", against };
+  return { change: cur > prev ? "עלייה" : "ירידה", up: cur > prev, against };
 }
 
 // ── Building blocks ──────────────────────────────────────────────────────
@@ -305,18 +322,24 @@ function Section({ n, title, note, children }: { n: number; title: string; note?
   );
 }
 
-function Kpi({ label, value, sub, delta }: { label: string; value: string; sub?: string; delta?: Delta }) {
+function Kpi({ label, value, sub, compare }: { label: string; value: string; sub?: string; compare?: Compare }) {
   return (
     <div className="rounded-xl border px-4 py-3" style={{ borderColor: "var(--border)", background: "var(--cream)" }}>
       <p className="text-xs font-medium" style={{ color: MUTED }}>{label}</p>
       <p className="text-2xl font-extrabold mt-1 tabular-nums" style={{ color: "var(--text)" }}>{value}</p>
-      {delta && (
-        <p className="text-xs font-bold mt-0.5" style={{ color: delta.up ? "var(--green)" : "var(--maroon)" }}>
-          <span aria-hidden>{delta.up ? "▲" : "▼"} </span>{delta.text}
-          <span className="font-normal" style={{ color: MUTED }}> מהתקופה הקודמת</span>
+      {sub && <p className="text-xs mt-0.5" style={{ color: MUTED }}>{sub}</p>}
+      {typeof compare === "string" ? (
+        <p className="text-xs mt-1" style={{ color: MUTED }}>{compare}</p>
+      ) : compare && (
+        <p className="text-xs mt-1" style={{ color: MUTED }}>
+          {compare.change && (
+            <span className="font-bold" style={{ color: compare.up == null ? "var(--text)" : compare.up ? "var(--green)" : "var(--maroon)" }}>
+              {compare.up != null && <span aria-hidden>{compare.up ? "▲" : "▼"} </span>}{compare.change}
+            </span>
+          )}
+          {compare.change && " · "}{compare.against}
         </p>
       )}
-      {sub && <p className="text-xs mt-1" style={{ color: MUTED }}>{sub}</p>}
     </div>
   );
 }
@@ -328,7 +351,7 @@ function Bars({ rows }: { rows: { label: string; value: number; text: string }[]
     <ul className="flex flex-col gap-3">
       {rows.map((r) => (
         <li key={r.label}>
-          <div className="flex justify-between text-sm mb-1">
+          <div className="flex flex-wrap justify-between gap-x-3 text-sm mb-1">
             <span style={{ color: "var(--text)" }}>{r.label}</span>
             <span className="tabular-nums font-bold" style={{ color: "var(--text)" }}>{r.text}</span>
           </div>
@@ -348,14 +371,14 @@ function Funnel({ steps }: { steps: { label: string; value: number }[] }) {
       {steps.map((s, i) => {
         const fromPrev = i > 0 ? share(s.value, steps[i - 1].value) : null;
         return (
-          <li key={s.label} className="grid grid-cols-[5.5rem_1fr_auto] sm:grid-cols-[7rem_1fr_7rem] items-center gap-2 sm:gap-3">
+          <li key={s.label} className="grid grid-cols-[5.5rem_1fr_auto] sm:grid-cols-[7rem_1fr_8rem] items-center gap-2 sm:gap-3">
             <span className="text-sm" style={{ color: "var(--text)" }}>{s.label}</span>
             <div className="h-6 rounded-md" style={{ background: "var(--cream)" }}>
               <div className="h-6 rounded-md" style={{ width: `${(s.value / top) * 100}%`, background: BAR, minWidth: s.value > 0 ? 4 : 0 }} />
             </div>
-            <span className="text-sm tabular-nums font-bold text-left whitespace-nowrap" style={{ color: "var(--text)" }}>
-              {num(s.value)}
-              {fromPrev != null && <span className="font-normal text-xs" style={{ color: MUTED }}> ({pct(fromPrev, 0)})</span>}
+            <span className="text-left whitespace-nowrap leading-tight tabular-nums">
+              <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{num(s.value)}</span>
+              {fromPrev != null && <span className="block text-[11px]" style={{ color: MUTED }}>{pct(fromPrev, 0)} מהשלב הקודם</span>}
             </span>
           </li>
         );
@@ -364,28 +387,56 @@ function Funnel({ steps }: { steps: { label: string; value: number }[] }) {
   );
 }
 
-/** Visits per day, oldest on the right (RTL). Each bar's tooltip has its date and count. */
-function DailyChart({ daily }: { daily: { day: string; visits: number }[] }) {
-  const max = Math.max(1, ...daily.map((d) => d.visits));
-  const labelEvery = daily.length > 31 ? 14 : daily.length > 7 ? 5 : 1;
+/**
+ * Visits over time as labelled rows, newest first: one row a day for a week,
+ * one a week for longer ranges. Every row has its exact count, and a day before
+ * tracking began says so rather than showing an empty bar.
+ */
+function DailyChart({ daily, trackingSince }: { daily: { day: string; visits: number; measured: boolean }[]; trackingSince: Date | null }) {
+  const weekly = daily.length > 7;
+  // Newest first; weeks are counted back from today, so the oldest may be shorter
+  const size = weekly ? 7 : 1;
+  const buckets: { days: typeof daily }[] = [];
+  for (let end = daily.length; end > 0; end -= size) buckets.push({ days: daily.slice(Math.max(0, end - size), end) });
+  const firstDay = trackingSince ? trackingSince.toLocaleDateString("en-CA", { timeZone: "Asia/Jerusalem" }) : null;
+
+  const rows = buckets.map(({ days }) => {
+    const first = days[0].day, last = days[days.length - 1].day;
+    const measured = days.filter((d) => d.measured);
+    const startsHere = firstDay != null && days.some((d) => d.day === firstDay);
+    return {
+      key: first,
+      label: weekly ? `${shortDay(first)}–${shortDay(last)}` : `${weekday(first)} ${shortDay(first)}`,
+      visits: measured.reduce((s, d) => s + d.visits, 0),
+      measured: measured.length > 0,
+      note: startsHere && trackingSince ? `נמדד מ-${weekly ? `${shortDay(firstDay!)} ` : ""}${time(trackingSince)}` : null,
+    };
+  });
+  const max = Math.max(1, ...rows.map((r) => r.visits));
+
   return (
     <figure>
-      <div className="flex items-end gap-[2px] h-36 border-b" style={{ borderColor: "var(--border)" }} role="img"
-        aria-label={`כניסות ביום: ${daily.map((d) => `${shortDay(d.day)} ${d.visits}`).join(", ")}`}>
-        {daily.map((d) => (
-          <div key={d.day} className="flex-1 h-full flex items-end group relative" title={`${shortDay(d.day)}: ${num(d.visits)} כניסות`}>
-            <div className="w-full rounded-t" style={{ height: `${(d.visits / max) * 100}%`, background: BAR, minHeight: d.visits > 0 ? 2 : 0 }} />
-          </div>
+      <figcaption className="text-sm mb-3" style={{ color: MUTED }}>{weekly ? "כניסות בכל שבוע" : "כניסות בכל יום"}</figcaption>
+      <ul className="flex flex-col gap-2">
+        {rows.map((r) => (
+          <li key={r.key} className="grid grid-cols-[5.5rem_1fr_auto] items-center gap-2 text-sm">
+            <span className="tabular-nums whitespace-nowrap" style={{ color: "var(--text)" }}>{r.label}</span>
+            <div className="h-4 rounded" style={{ background: r.measured ? "var(--cream)" : "transparent" }}>
+              {r.measured && <div className="h-4 rounded" style={{ width: `${(r.visits / max) * 100}%`, background: BAR, minWidth: r.visits > 0 ? 3 : 0 }} />}
+            </div>
+            <span className="text-left whitespace-nowrap tabular-nums leading-tight">
+              {r.measured ? (
+                <>
+                  <span className="font-bold" style={{ color: "var(--text)" }}>{num(r.visits)}</span>
+                  {r.note && <span className="block text-[11px]" style={{ color: MUTED }}>{r.note}</span>}
+                </>
+              ) : (
+                <span className="text-xs" style={{ color: MUTED }}>לא נמדד</span>
+              )}
+            </span>
+          </li>
         ))}
-      </div>
-      <div className="flex gap-[2px] mt-1">
-        {daily.map((d, i) => (
-          <span key={d.day} className="flex-1 text-[10px] text-center tabular-nums" style={{ color: MUTED }}>
-            {(daily.length - 1 - i) % labelEvery === 0 ? shortDay(d.day) : ""}
-          </span>
-        ))}
-      </div>
-      <figcaption className="text-xs mt-1" style={{ color: MUTED }}>שיא: {num(max)} כניסות ביום</figcaption>
+      </ul>
     </figure>
   );
 }
