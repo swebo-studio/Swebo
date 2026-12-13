@@ -231,12 +231,13 @@ export async function POST(req: NextRequest) {
 }
 
 /** The storefront visit the order came from (lib/visit.ts visitForOrder), for the analytics page. */
-function visitFields(visit: unknown): { visitId?: string; visitSource?: string; device?: string } {
+function visitFields(visit: unknown): { visitId?: string; visitSource?: string; visitDetail?: string; device?: string } {
   if (!visit || typeof visit !== "object") return {};
   const v = visit as Record<string, unknown>;
   return {
     ...(typeof v.id === "string" && v.id ? { visitId: v.id.slice(0, 64) } : {}),
     ...(["meta", "google", "organic", "direct"].includes(v.source as string) ? { visitSource: v.source as string } : {}),
+    ...(typeof v.detail === "string" && v.detail ? { visitDetail: v.detail.slice(0, 100) } : {}),
     ...(["mobile", "desktop"].includes(v.device as string) ? { device: v.device as string } : {}),
   };
 }

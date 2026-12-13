@@ -152,6 +152,9 @@ model Order {
   /// page's conversion and revenue-by-source figures. null on older orders.
   visitId             String?
   visitSource         String?
+  /// The visit's link tags ("ig / paid", "fb / paid", "ig / social") or the
+  /// referring site — tells Meta's ads from its unpaid links (lib/channel.ts)
+  visitDetail         String?
   device              String?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt

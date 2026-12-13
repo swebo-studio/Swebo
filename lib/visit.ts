@@ -100,10 +100,10 @@ export function getDevice(): Device {
 }
 
 /** Sent with a new order, so the analytics page can tie the sale to its visit. */
-export function visitForOrder(): { id: string; source: VisitSource; device: Device } | undefined {
+export function visitForOrder(): { id: string; source: VisitSource; detail: string; device: Device } | undefined {
   if (typeof window === "undefined") return undefined;
   const v = getVisit();
-  return { id: v.id, source: v.source, device: getDevice() };
+  return { id: v.id, source: v.source, detail: v.detail, device: getDevice() };
 }
 
 export type ClientEventType =

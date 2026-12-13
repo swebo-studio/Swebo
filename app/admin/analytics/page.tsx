@@ -1,15 +1,10 @@
 import Link from "next/link";
-import { getAnalytics, RANGE_DAYS, type RangeDays, type Source, type Headline } from "@/lib/analytics";
+import { getAnalytics, RANGE_DAYS, type RangeDays, type Headline } from "@/lib/analytics";
+import { CHANNELS, CHANNEL_LABEL_LONG as CHANNEL } from "@/lib/channel";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "אנליטיקס", robots: { index: false, follow: false } };
 
-const SOURCE_LABEL: Record<Source, string> = {
-  meta: "מטא (פייסבוק / אינסטגרם)",
-  google: "גוגל",
-  organic: "אורגני (אתרים ואפליקציות אחרים)",
-  direct: "ישיר",
-};
 const PAGE_LABEL: Record<string, string> = {
   home: "עמוד הבית", product: "עמודי מוצר", cart: "סל הקניות", checkout: "קופה", order: "אישור הזמנה", info: "עמודי מידע",
   "/api/payment": "מעבר לעמוד התשלום", "/api/payment/notify": "חזרה מעמוד התשלום",
@@ -100,17 +95,17 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
       </div>
 
       {/* 1. Traffic */}
-      <Section n={1} title="תנועה" note="כניסה = ביקור אחד באתר; אחרי 30 דקות בלי פעילות, חזרה נספרת ככניסה חדשה.">
+      <Section n={1} title="תנועה" note="כניסה = ביקור אחד באתר; אחרי 30 דקות בלי פעילות, חזרה נספרת ככניסה חדשה. 'מטא · מודעות ממומנות' = קישורים שמטא מתייגת כממומנים (paid); כל שאר הקישורים מפייסבוק ואינסטגרם נספרים כלא ממומנים.">
         <div className="grid md:grid-cols-2 gap-6">
           <div>
             <p className="text-sm mb-3" style={{ color: MUTED }}>
               {num(current.visits)} כניסות של {num(current.visitors)} גולשים שונים
             </p>
             <Bars
-              rows={(Object.keys(SOURCE_LABEL) as Source[]).map((s) => ({
-                label: SOURCE_LABEL[s],
-                value: a.traffic.bySource[s],
-                text: `${num(a.traffic.bySource[s])} כניסות · ${pct(share(a.traffic.bySource[s], current.visits), 0)} מכלל הכניסות`,
+              rows={CHANNELS.map((c) => ({
+                label: CHANNEL[c],
+                value: a.traffic.byChannel[c],
+                text: `${num(a.traffic.byChannel[c])} כניסות · ${pct(share(a.traffic.byChannel[c], current.visits), 0)} מכלל הכניסות`,
               }))}
             />
           </div>
@@ -123,7 +118,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
             className="mt-6"
             caption="פירוט המקורות (utm_source / utm_medium או האתר המפנה)"
             head={["מקור", "פירוט", "כניסות"]}
-            rows={a.traffic.details.map((d) => [SOURCE_LABEL[d.source], <span key="d" dir="ltr">{d.detail}</span>, num(d.visits)])}
+            rows={a.traffic.details.map((d) => [CHANNEL[d.channel], <span key="d" dir="ltr">{d.detail}</span>, num(d.visits)])}
           />
         )}
       </Section>
@@ -154,10 +149,31 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
           />
         </div>
         <Table
-          caption="הכנסות לפי מקור הכניסה שממנה הגיעה ההזמנה"
-          head={["מקור", "הזמנות", "הכנסות"]}
-          rows={a.revenueBySource.map((r) => [SOURCE_LABEL[r.source], num(r.orders), ils(r.revenue)])}
-          foot={a.untrackedOrders > 0 ? `${num(a.untrackedOrders)} הזמנות בטווח קדמו למדידת התנועה, ולכן אין להן מקור.` : undefined}
+          caption="מכירות לפי מקור הכניסה שממנה הגיעה ההזמנה"
+          head={["מקור", "כניסות", "הזמנות", "אחוז המרה", "הכנסות"]}
+          rows={a.byChannel.map((r) => [
+            CHANNEL[r.channel],
+            num(r.visits),
+            num(r.orders),
+            r.conversion == null ? "—" : `${pct(r.conversion, 2)} (${num(r.orders)} מתוך ${num(r.visits)})`,
+            ils(r.revenue),
+          ])}
+          foot={a.untrackedOrders > 0 ? `${num(a.untrackedOrders)} הזמנות בטווח קדמו למדידת התנועה, ולכן אין להן מקור ואינן בטבלה.` : undefined}
+        />
+        <Table
+          className="mt-6"
+          caption={`הזמנות ממודעות מטא: ${num(a.metaAdOrders.length)} הזמנות · ${ils(a.metaAdOrders.reduce((s, o) => s + o.total, 0))}`}
+          head={["תאריך", "הזמנה", "מוצרים", "פריטים", "סכום", "תיוג הקישור"]}
+          rows={a.metaAdOrders.map((o) => [
+            <span key="t" className="whitespace-nowrap">{dateTime(o.at)}</span>,
+            <span key="r" dir="ltr" className="font-mono">{o.ref}</span>,
+            o.products,
+            num(o.items),
+            ils(o.total),
+            <span key="g" dir="ltr">{o.tags}</span>,
+          ])}
+          empty="אין בטווח הזה הזמנות שהגיעו ממודעה ממומנת של מטא"
+          foot="הזמנה נספרת כאן כשהלקוח הגיע מקישור של מודעה (מתויג paid) וקנה באותה כניסה. מי שלחץ על מודעה וחזר אחר כך בהקלדת הכתובת נספר כ'ישיר', לכן מנהל המודעות של מטא יראה בדרך כלל יותר הזמנות."
         />
       </Section>
 

@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { CHANNELS, channelOf, isPaidDetail, type Channel } from "@/lib/channel";
 
 /**
  * Everything /admin/analytics shows, for one date range. Orders, products,
@@ -20,8 +21,8 @@ const LOW_STOCK = 3;
 /** Largest-paint time past which a page counts as slow (Google's "poor") */
 const SLOW_LCP_MS = 4000;
 
-export type Source = "meta" | "google" | "organic" | "direct";
-export const SOURCES: Source[] = ["meta", "google", "organic", "direct"];
+/** Most orders listed in "orders from Meta ads" */
+const META_AD_ORDERS_LIMIT = 100;
 
 const n = (v: unknown) => Number(v ?? 0);
 
@@ -102,7 +103,7 @@ export async function getAnalytics(days: RangeDays) {
   const [
     current, before, firstEvent,
     sourceRows, sourceDetailRows, dailyRows,
-    funnelRows, revenueBySourceRows,
+    funnelRows, revenueBySourceRows, metaOrderRows,
     abandonedCartRows, abandonedCheckoutRows,
     bestSellerRows, viewedRows,
     stockProducts, couponRows,
@@ -112,12 +113,13 @@ export async function getAnalytics(days: RangeDays) {
     headline(previous),
     prisma.analyticsEvent.findFirst({ where: { type: "pageview" }, orderBy: { createdAt: "asc" }, select: { createdAt: true } }),
 
-    // 1. Traffic by source, the detail under each source, visits per day (Israel time)
-    prisma.$queryRaw<{ source: string | null; visits: number }[]>`
-      SELECT source, count(DISTINCT "sessionId")::int AS visits
+    // 1. Traffic by source and link tags (a visit keeps one of each, so the
+    //    groups add up), the biggest tags, visits per day (Israel time)
+    prisma.$queryRaw<{ source: string | null; detail: string | null; visits: number }[]>`
+      SELECT source, "sourceDetail" AS detail, count(DISTINCT "sessionId")::int AS visits
       FROM "AnalyticsEvent"
       WHERE type = 'pageview' AND "createdAt" >= ${from} AND "createdAt" < ${to}
-      GROUP BY source`,
+      GROUP BY source, "sourceDetail"`,
     prisma.$queryRaw<{ source: string | null; detail: string | null; visits: number }[]>`
       SELECT source, "sourceDetail" AS detail, count(DISTINCT "sessionId")::int AS visits
       FROM "AnalyticsEvent"
@@ -154,12 +156,18 @@ export async function getAnalytics(days: RangeDays) {
              count(*) FILTER (WHERE s.stage >= 3 OR paid.sid IS NOT NULL)::int AS checkout,
              count(paid.sid)::int AS purchased
       FROM s LEFT JOIN paid ON paid.sid = s.sid`,
-    // 3. Revenue by the source of the visit the order came from
-    prisma.$queryRaw<{ source: string | null; orders: number; revenue: number }[]>`
-      SELECT "visitSource" AS source, count(*)::int AS orders, coalesce(sum(total), 0)::float AS revenue
+    // 3. Revenue by the source of the visit the order came from, and the
+    //    orders that came from Meta's ads (no customer details)
+    prisma.$queryRaw<{ source: string | null; detail: string | null; orders: number; revenue: number }[]>`
+      SELECT "visitSource" AS source, "visitDetail" AS detail, count(*)::int AS orders, coalesce(sum(total), 0)::float AS revenue
       FROM "Order"
       WHERE status = 'paid' AND "createdAt" >= ${from} AND "createdAt" < ${to}
-      GROUP BY "visitSource"`,
+      GROUP BY "visitSource", "visitDetail"`,
+    prisma.order.findMany({
+      where: { status: "paid", visitSource: "meta", createdAt: { gte: from, lt: to } },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, createdAt: true, total: true, visitDetail: true, items: { select: { productName: true, quantity: true } } },
+    }),
 
     // 5. Abandoned carts: per browser, the last cart it built in the range,
     //    unless that browser paid for an order afterwards (in any visit)
@@ -292,8 +300,27 @@ export async function getAnalytics(days: RangeDays) {
     return { day, visits: dailyMap.get(day) ?? 0, measured: firstMeasuredDay != null && day >= firstMeasuredDay };
   });
 
-  const visitsBySource = Object.fromEntries(SOURCES.map((s) => [s, 0])) as Record<Source, number>;
-  for (const r of sourceRows) if (r.source && r.source in visitsBySource) visitsBySource[r.source as Source] += n(r.visits);
+  const byChannel = () => Object.fromEntries(CHANNELS.map((c) => [c, 0])) as Record<Channel, number>;
+  const visitsByChannel = byChannel();
+  for (const r of sourceRows) visitsByChannel[channelOf(r.source ?? "direct", r.detail) ?? "direct"] += n(r.visits);
+  const ordersByChannel = byChannel(), revenueByChannel = byChannel();
+  for (const r of revenueBySourceRows) {
+    const c = channelOf(r.source, r.detail);
+    if (!c) continue;
+    ordersByChannel[c] += n(r.orders);
+    revenueByChannel[c] += n(r.revenue);
+  }
+  const metaAdOrders = metaOrderRows
+    .filter((o) => isPaidDetail(o.visitDetail))
+    .slice(0, META_AD_ORDERS_LIMIT)
+    .map((o) => ({
+      ref: o.id.slice(-6).toUpperCase(),
+      at: o.createdAt,
+      total: o.total,
+      tags: o.visitDetail ?? "",
+      items: o.items.reduce((s, i) => s + i.quantity, 0),
+      products: [...new Set(o.items.map((i) => i.productName))].join(", "),
+    }));
 
   const f = funnelRows[0];
   const trackedPurchases = revenueBySourceRows.filter((r) => r.source).reduce((s, r) => s + n(r.orders), 0);
@@ -340,8 +367,8 @@ export async function getAnalytics(days: RangeDays) {
     current,
     before,
     traffic: {
-      bySource: visitsBySource,
-      details: sourceDetailRows.map((r) => ({ source: (r.source ?? "direct") as Source, detail: r.detail ?? "", visits: n(r.visits) })),
+      byChannel: visitsByChannel,
+      details: sourceDetailRows.map((r) => ({ channel: channelOf(r.source ?? "direct", r.detail) ?? "direct", detail: r.detail ?? "", visits: n(r.visits) })),
       daily,
     },
     funnel: {
@@ -351,10 +378,14 @@ export async function getAnalytics(days: RangeDays) {
       startedCheckout: n(f?.checkout),
       purchased: n(f?.purchased),
     },
-    revenueBySource: SOURCES.map((s) => {
-      const row = revenueBySourceRows.find((r) => r.source === s);
-      return { source: s, orders: n(row?.orders), revenue: n(row?.revenue) };
-    }),
+    byChannel: CHANNELS.map((c) => ({
+      channel: c,
+      visits: visitsByChannel[c],
+      orders: ordersByChannel[c],
+      revenue: revenueByChannel[c],
+      conversion: visitsByChannel[c] > 0 ? ordersByChannel[c] / visitsByChannel[c] : null,
+    })),
+    metaAdOrders,
     untrackedOrders: n(revenueBySourceRows.find((r) => !r.source)?.orders),
     abandoned: {
       carts: n(abandonedCartRows[0]?.carts),

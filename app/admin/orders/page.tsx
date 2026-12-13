@@ -1,5 +1,6 @@
 "use client";
 import React, { useState, useEffect, useCallback } from "react";
+import { CHANNEL_LABEL, channelOf } from "@/lib/channel";
 import ConfirmModal from "@/components/ConfirmModal";
 import OrderEditor from "@/components/OrderEditor";
 import { PREORDER_STAGE, preorderEstimate } from "@/lib/preorder";
@@ -95,6 +96,9 @@ interface Order {
   shipmentRandId: string | null;
   starred: boolean;
   createdAt: string;
+  /** Where the visit the order was placed in came from (lib/channel.ts) */
+  visitSource: string | null;
+  visitDetail: string | null;
   items: OrderItem[];
 }
 
@@ -103,6 +107,7 @@ export default function AdminOrdersPage() {
   const [loading, setLoading] = useState(true);
   const [activeStage, setActiveStage] = useState<Stage>("received");
   const [query, setQuery] = useState("");
+  const [metaAdsOnly, setMetaAdsOnly] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [pendingCollapsed, setPendingCollapsed] = useState(false);
   const [advancing, setAdvancing] = useState<string | null>(null);
@@ -243,7 +248,11 @@ export default function AdminOrdersPage() {
   }
 
   const searching = query.trim().length > 0;
-  const matching = searching ? orders.filter((o) => matchesQuery(o, query)) : orders;
+  const isMetaAd = (o: Order) => channelOf(o.visitSource, o.visitDetail) === "meta_paid";
+  const metaAdCount = orders.filter((o) => o.status === "paid" && isMetaAd(o)).length;
+  // The Meta-ads filter narrows the list the same way a search does
+  const filtering = searching || metaAdsOnly;
+  const matching = orders.filter((o) => (!searching || matchesQuery(o, query)) && (!metaAdsOnly || isMetaAd(o)));
 
   const pendingOrders = matching.filter((o) => o.status === "pending");
   const byStage = (stage: Stage) =>
@@ -255,7 +264,7 @@ export default function AdminOrdersPage() {
   // Only what is on screen can be released — a search hides the rest
   const selectedVisible = preorderTab ? visible.filter((o) => selected.has(o.id)) : [];
   const allVisibleSelected = preorderTab && visible.length > 0 && selectedVisible.length === visible.length;
-  const columnCount = preorderTab ? 10 : 9;
+  const columnCount = preorderTab ? 11 : 10;
 
   // A search hits across every stage, so an empty active tab is not an empty
   // search — point at the tabs that did match instead.
@@ -349,9 +358,30 @@ export default function AdminOrdersPage() {
         )}
       </div>
 
-      {searching && matching.length === 0 && (
+      {/* Orders that came from a Meta ad */}
+      <div className="flex items-center gap-2 flex-wrap mb-4 -mt-1">
+        <button
+          onClick={() => { setMetaAdsOnly((v) => !v); setExpandedId(null); }}
+          aria-pressed={metaAdsOnly}
+          className="px-3 py-1.5 rounded-lg text-xs font-bold border transition-opacity hover:opacity-80"
+          style={metaAdsOnly
+            ? { background: "var(--text)", color: "var(--cream)", borderColor: "var(--text)" }
+            : { borderColor: "var(--border)", color: "var(--text)" }}
+        >
+          {metaAdsOnly ? "✓ " : ""}רק הזמנות ממודעות מטא ({metaAdCount} ששולמו)
+        </button>
+        <span className="text-xs" style={{ color: "var(--text-muted)" }}>
+          לפי הקישור שממנו הלקוח הגיע. נמדד מ-10.12.2026; להזמנות קודמות אין מקור.
+        </span>
+      </div>
+
+      {filtering && matching.length === 0 && (
         <div className="flex-1 flex flex-col items-center justify-center py-20 gap-2">
-          <p style={{ color: "var(--text-muted)" }}>לא נמצאו הזמנות עבור &quot;{query.trim()}&quot;</p>
+          <p style={{ color: "var(--text-muted)" }}>
+            {searching
+              ? <>לא נמצאו הזמנות עבור &quot;{query.trim()}&quot;{metaAdsOnly ? " ממודעות מטא" : ""}</>
+              : "אין עדיין הזמנות שהגיעו ממודעות מטא"}
+          </p>
         </div>
       )}
 
@@ -369,7 +399,7 @@ export default function AdminOrdersPage() {
             </div>
             <span className="font-bold text-sm flex items-center gap-1.5" style={{ color: "#92400e" }}>
               <svg width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-              {pendingOrders.length} הזמנות ממתינות לאישור תשלום{searching ? " (מסונן)" : ""}
+              {pendingOrders.length} הזמנות ממתינות לאישור תשלום{filtering ? " (מסונן)" : ""}
             </span>
           </button>
           {!pendingCollapsed && (
@@ -435,7 +465,7 @@ export default function AdminOrdersPage() {
       )}
 
       {/* Stage tab bar */}
-      {!(searching && matching.length === 0) && (
+      {!(filtering && matching.length === 0) && (
       <>
       <div
         className="flex rounded-2xl border overflow-hidden mb-5 text-sm"
@@ -478,7 +508,7 @@ export default function AdminOrdersPage() {
           search-scoped counts while a query is active, which reads exactly like
           the ordinary stage counts, so on its own it tells no one that there
           are more matches a tab away. */}
-      {searching && otherStageMatches.length > 0 && (
+      {filtering && otherStageMatches.length > 0 && (
         <div className="flex items-center gap-2 flex-wrap mb-5 -mt-2">
           <span className="text-xs" style={{ color: "var(--text-muted)" }}>
             {visible.length > 0 ? "תוצאות נוספות ב:" : "יש תוצאות ב:"}
@@ -523,7 +553,7 @@ export default function AdminOrdersPage() {
         <div className="flex-1 flex flex-col items-center justify-center py-20 gap-3">
           <span style={{ opacity: 0.3 }}>{STAGE_ICONS[activeStage]}</span>
           <p style={{ color: "var(--text-muted)" }}>
-            {searching
+            {filtering
               ? `אין תוצאות ב${STAGES.find((s) => s.key === activeStage)?.label}`
               : `אין הזמנות ב${STAGES.find((s) => s.key === activeStage)?.label}`}
           </p>
@@ -545,7 +575,7 @@ export default function AdminOrdersPage() {
                       />
                     </th>
                   )}
-                  {["#", "", "לקוח", "טלפון", "אימייל", "משלוח", "סכום", "תאריך", ""].map((h, i) => (
+                  {["#", "", "לקוח", "טלפון", "אימייל", "משלוח", "סכום", "מקור", "תאריך", ""].map((h, i) => (
                     <th key={i} className="px-4 py-3 font-medium whitespace-nowrap" style={{ color: "var(--text-muted)" }}>{h}</th>
                   ))}
                 </tr>
@@ -603,6 +633,9 @@ export default function AdminOrdersPage() {
                           {deliveryModeLabel(order)}
                         </td>
                         <td className="px-4 py-3 font-bold whitespace-nowrap" style={{ color: "var(--text)" }}>₪{order.total}</td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <SourceBadge order={order} />
+                        </td>
                         <td className="px-4 py-3 text-xs whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
                           {new Date(order.createdAt).toLocaleDateString("he-IL", { day: "numeric", month: "numeric" })}
                         </td>
@@ -763,5 +796,21 @@ export default function AdminOrdersPage() {
       )}
     </div>
     </>
+  );
+}
+
+/** Where the order came from; Meta ads stand out, orders from before tracking show a dash. */
+function SourceBadge({ order }: { order: Pick<Order, "visitSource" | "visitDetail"> }) {
+  const channel = channelOf(order.visitSource, order.visitDetail);
+  if (!channel) return <span className="text-xs" style={{ color: "var(--text-muted)" }} title="ההזמנה קדמה למדידת המקור">—</span>;
+  const ad = channel === "meta_paid";
+  return (
+    <span
+      className="text-xs px-2 py-0.5 rounded-full font-bold"
+      style={ad ? { background: "#0B57D0", color: "#fff" } : { background: "var(--cream)", color: "var(--text-muted)" }}
+      title={order.visitDetail || undefined}
+    >
+      {CHANNEL_LABEL[channel]}
+    </span>
   );
 }
