@@ -672,6 +672,14 @@ export default function AdminOrdersPage() {
                         <tr style={{ borderBottom: "1px solid var(--border)", background: "var(--cream)" }}>
                           <td colSpan={columnCount} className="px-4 py-4 text-right">
                             <div className="flex flex-col gap-3 max-w-xl mr-0 ml-auto">
+                              {/* Where the customer came from */}
+                              <p className="text-xs flex items-center gap-2 flex-wrap" style={{ color: "var(--text-muted)" }}>
+                                <span className="font-bold" style={{ color: "var(--text)" }}>מקור ההזמנה:</span>
+                                <SourceBadge order={order} />
+                                {channelOf(order.visitSource, order.visitDetail) == null
+                                  ? "לא ידוע: ההזמנה קדמה למדידת המקור (10.12.2026)"
+                                  : order.visitDetail && <span>תיוג הקישור: <span dir="ltr">{order.visitDetail}</span></span>}
+                              </p>
                               {/* Coupon */}
                               {order.couponCode && (
                                 <p className="text-xs font-bold flex items-center gap-1.5" style={{ color: "var(--green)" }}>
