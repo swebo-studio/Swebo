@@ -51,6 +51,9 @@ function classify(url: URL, referrer: string): { source: VisitSource; detail: st
     const ref = referrer ? new URL(referrer) : null;
     if (ref && ref.host !== url.host) refHost = ref.hostname.replace(/^www\./, "");
   } catch {}
+  // Coming back from the payment page continues the visit that sent the
+  // customer there; treating Hyp as a new source would lose the ad they came from
+  if (/(^|\.)hyp\.co\.il$/.test(refHost) && !utmSource) return null;
 
   const fromMeta = p.has("fbclid") || /^(fb|facebook|ig|instagram|meta)\b/.test(utmSource)
     || /(^|\.)(facebook|instagram|messenger)\.com$|(^|\.)fb\.(com|me)$/.test(refHost);
