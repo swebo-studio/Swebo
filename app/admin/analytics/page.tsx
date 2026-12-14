@@ -160,8 +160,9 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
           ])}
           foot={a.untrackedOrders > 0 ? `${num(a.untrackedOrders)} הזמנות בטווח קדמו למדידת התנועה, ולכן אין להן מקור ואינן בטבלה.` : undefined}
         />
+        <MetaCountNote />
         <Table
-          className="mt-6"
+          className="mt-4"
           caption={`הזמנות ממודעות מטא: ${num(a.metaAdOrders.length)} הזמנות · ${ils(a.metaAdOrders.reduce((s, o) => s + o.total, 0))}`}
           head={["תאריך", "הזמנה", "מוצרים", "פריטים", "סכום", "תיוג הקישור"]}
           rows={a.metaAdOrders.map((o) => [
@@ -173,7 +174,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
             <span key="g" dir="ltr">{o.tags}</span>,
           ])}
           empty="אין בטווח הזה הזמנות שהגיעו ממודעה ממומנת של מטא"
-          foot="הזמנה נספרת כאן כשהלקוח הגיע מקישור של מודעה (מתויג paid) וקנה באותה כניסה. מי שלחץ על מודעה וחזר אחר כך בהקלדת הכתובת נספר כ'ישיר', לכן מנהל המודעות של מטא יראה בדרך כלל יותר הזמנות."
+          foot="הזמנה נספרת כאן כשהלקוח הגיע מקישור של מודעה (מתויג paid) וקנה באותה כניסה."
         />
       </Section>
 
@@ -325,6 +326,24 @@ function rateCompare(cur: number | null, prev: number | null): Compare {
 }
 
 // ── Building blocks ──────────────────────────────────────────────────────
+
+/** Why Meta Ads Manager reports more purchases than the table under it. */
+function MetaCountNote() {
+  return (
+    <aside role="note" className="mt-6 rounded-xl border px-4 py-3 text-sm leading-relaxed" style={{ borderColor: "var(--border)", background: "var(--cream)", color: "var(--text)" }}>
+      <p className="font-bold">למה מנהל המודעות של מטא מראה יותר רכישות מהטבלה כאן?</p>
+      <p className="mt-1">שני המספרים נכונים, אבל הם סופרים דברים שונים:</p>
+      <ul className="mt-2 space-y-1.5 list-disc ps-5">
+        <li><b>כאן</b> נספרת הזמנה רק כשהלקוח לחץ על מודעה וקנה באותה כניסה. זה המספר המינימלי.</li>
+        <li><b>מטא</b> סופר כברירת מחדל כל רכישה עד 7 ימים אחרי לחיצה על מודעה, או עד יום אחרי שהלקוח רק ראה את המודעה, גם בלי ללחוץ עליה.</li>
+        <li>מטא מזהה את הלקוח גם כשעבר מהדפדפן של אינסטגרם לספארי או למכשיר אחר. האתר רואה אותו כמבקר חדש, ולכן ההזמנה נספרת כאן לפי המקור של הכניסה החדשה (למשל &quot;ישיר&quot;).</li>
+        <li>להזמנות מלפני 10.12.2026 אין באתר מקור, אבל מטא יכול לייחס גם אותן למודעות.</li>
+      </ul>
+      <p className="mt-2">ההשפעה האמיתית של המודעות נמצאת בין שני המספרים. כדי לראות כמה מהרכישות במטא הגיעו מצפייה בלבד, בלי לחיצה: במנהל המודעות, עמודות ← השוואת הגדרות שיוך (<span dir="ltr">Compare attribution settings</span>).</p>
+    </aside>
+  );
+}
+
 
 function Section({ n, title, note, children }: { n: number; title: string; note?: string; children: React.ReactNode }) {
   return (
