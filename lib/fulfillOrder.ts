@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { notifyOrderConfirmation, notifyPreorderReleased, notifyAdmin, newOrderAdminMessage, checkSmsBalance, notifyCollabOrder } from "@/lib/notify";
+import { notifyOrderConfirmation, notifyCodConfirmation, notifyPreorderReleased, notifyAdmin, newOrderAdminMessage, checkSmsBalance, notifyCollabOrder } from "@/lib/notify";
 import { shekels } from "@/lib/collab";
 import { createHFDShipment } from "@/lib/hfd";
 import { PREORDER_STAGE } from "@/lib/preorder";
@@ -11,11 +11,16 @@ import { sendMetaPurchase, type MetaBrowserContext } from "@/lib/metaCapi";
  * whether this call did it. Whoever wins runs fulfillPaidOrder — so a
  * reloaded success URL, or an admin confirming an order the payment
  * redirect already confirmed, cannot ship or text it twice.
+ *
+ * "paid" is also how an admin approves a cash-on-delivery order: from then on
+ * it is a confirmed order like any other. A real card payment (a paymentId
+ * from Hyp) means the customer paid after all, so it drops the cash amount —
+ * no one should be asked to pay twice.
  */
 export async function claimPaid(orderId: string, paymentId?: string | null): Promise<boolean> {
   const claimed = await prisma.order.updateMany({
     where: { id: orderId, status: { not: "paid" } },
-    data: { status: "paid", ...(paymentId ? { paymentId } : {}) },
+    data: { status: "paid", ...(paymentId ? { paymentId, codAmount: null } : {}) },
   });
   return claimed.count > 0;
 }
@@ -108,22 +113,28 @@ export async function fulfillPaidOrder(orderId: string, browser?: MetaBrowserCon
     console.error("[Post-payment] coupon mark-used failed:", order.id, e);
   }
 
-  // 2. Customer confirmation SMS
+  // 2. Customer confirmation SMS — a cash-on-delivery order gets its own,
+  //    with the amount for the courier
+  const items = order.items.map((it) => ({
+    nameHe: orderItemName(it),
+    quantity: it.quantity,
+    size: it.size,
+    color: it.color,
+    price: it.price,
+  }));
   try {
-    await notifyOrderConfirmation({
-      id: order.id,
-      customerName: order.customerName,
-      customerPhone: order.customerPhone,
-      total: order.total,
-      preorder: order.orderStage === PREORDER_STAGE,
-      items: order.items.map((it) => ({
-        nameHe: orderItemName(it),
-        quantity: it.quantity,
-        size: it.size,
-        color: it.color,
-        price: it.price,
-      })),
-    });
+    if (order.codAmount != null) {
+      await notifyCodConfirmation({ ...order, codAmount: order.codAmount, items });
+    } else {
+      await notifyOrderConfirmation({
+        id: order.id,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        total: order.total,
+        preorder: order.orderStage === PREORDER_STAGE,
+        items,
+      });
+    }
   } catch (e) {
     console.error("[Post-payment] customer SMS failed:", order.id, e);
   }
@@ -160,8 +171,9 @@ export async function fulfillPaidOrder(orderId: string, browser?: MetaBrowserCon
   }
 
   // 4. Create HFD shipment — a preorder's waits until an admin releases it
-  //    (releasePreorder below)
-  if (order.orderStage !== PREORDER_STAGE) {
+  //    (releasePreorder below), and a cash-on-delivery order's is opened by
+  //    the admin by hand
+  if (order.orderStage !== PREORDER_STAGE && order.codAmount == null) {
     await sendOrderToHFD(order.id, { auto: true });
   }
 
@@ -193,7 +205,7 @@ function shipsAutomatically(order: { deliveryMode: string | null; delivery: numb
 
 export type HFDSendResult =
   | { ok: true; shipmentNumber: string }
-  | { ok: false; reason: "not-found" | "not-paid" | "preorder" | "no-delivery" | "already-sent" | "not-configured" | "failed"; message?: string };
+  | { ok: false; reason: "not-found" | "not-paid" | "preorder" | "cod" | "no-delivery" | "already-sent" | "not-configured" | "failed"; message?: string };
 
 /**
  * Creates the order's HFD shipment, once. The claim on hfdSentAt makes the
@@ -206,6 +218,8 @@ export async function sendOrderToHFD(orderId: string, opts: { quiet?: boolean; r
   if (!order) return { ok: false, reason: "not-found" };
   if (order.status !== "paid") return { ok: false, reason: "not-paid" };
   if (order.orderStage === PREORDER_STAGE && !opts.release) return { ok: false, reason: "preorder" };
+  // The admin opens these by hand, with HFD's cash collection
+  if (order.codAmount != null) return { ok: false, reason: "cod" };
   if (!needsHFD(order)) return { ok: false, reason: "no-delivery" };
   if (opts.auto && !shipsAutomatically(order)) return { ok: false, reason: "no-delivery" };
 
@@ -219,6 +233,8 @@ export async function sendOrderToHFD(orderId: string, opts: { quiet?: boolean; r
       // Re-checked in the claim itself: an order still waiting as a preorder
       // can only be shipped by its release
       ...(opts.release ? {} : { orderStage: { not: PREORDER_STAGE } }),
+      // An admin may have made it cash on delivery since it was read above
+      codAmount: null,
     },
     data: { hfdSentAt: new Date() },
   });
@@ -311,7 +327,8 @@ export async function releasePreorder(orderId: string): Promise<ReleaseResult> {
 
   // A shipment opened by an earlier attempt that failed afterwards is kept
   let shipmentNumber = order.shipmentNumber;
-  if (!shipmentNumber && needsHFD(order)) {
+  // Cash on delivery: the admin opens the shipment by hand
+  if (!shipmentNumber && needsHFD(order) && order.codAmount == null) {
     const sent = await sendOrderToHFD(orderId, { quiet: true, release: true });
     if (!sent.ok) {
       const error = RELEASE_ERRORS[sent.reason] ?? "פתיחת המשלוח ב-HFD נכשלה";

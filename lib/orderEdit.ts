@@ -19,6 +19,12 @@ import { snapshotImage } from "@/lib/orderItem";
  * subtotal = lines − discount and total = subtotal + delivery, the same sums
  * checkout makes. Editing never charges or refunds the customer: that stays in
  * Hyp.
+ *
+ * Cash on delivery: the admin can make a home-delivery order cash on delivery
+ * and type what the courier collects (codAmount). It is approved like a paid
+ * order but texts that amount and skips HFD (lib/fulfillOrder). Once an order
+ * is approved its way of paying stays put: a card order cannot turn into cash
+ * after the fact, nor an approved cash order into one that looks paid by card.
  */
 
 const MAX_LINES = 50;
@@ -42,6 +48,8 @@ export interface OrderEditInput {
   pudoPointName: string | null;
   delivery: number;
   discount: number;
+  /** Cash for the courier; null when the order is not cash on delivery */
+  codAmount: number | null;
   items: EditLineInput[];
 }
 
@@ -78,6 +86,12 @@ export function parseOrderEdit(body: unknown): { ok: true; input: OrderEditInput
   const discount = money(b.discount ?? 0);
   if (delivery === null) return { ok: false, error: "דמי משלוח לא תקינים" };
   if (discount === null) return { ok: false, error: "הנחה לא תקינה" };
+  let codAmount: number | null = null;
+  if (b.codAmount != null) {
+    codAmount = money(b.codAmount);
+    if (codAmount === null) return { ok: false, error: "סכום לתשלום לשליח לא תקין" };
+    if (deliveryMode !== "home") return { ok: false, error: "תשלום במזומן לשליח אפשרי רק במשלוח עד הבית" };
+  }
 
   const rawItems = Array.isArray(b.items) ? b.items : [];
   if (rawItems.length === 0) return { ok: false, error: "בהזמנה חייב להיות לפחות פריט אחד" };
@@ -100,7 +114,7 @@ export function parseOrderEdit(body: unknown): { ok: true; input: OrderEditInput
       price,
     });
   }
-  return { ok: true, input: { customer, deliveryMode, pudoCodeDestination, pudoPointName, delivery, discount, items } };
+  return { ok: true, input: { customer, deliveryMode, pudoCodeDestination, pudoPointName, delivery, discount, codAmount, items } };
 }
 
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
@@ -164,6 +178,11 @@ export async function applyOrderEdit(orderId: string, input: OrderEditInput) {
     await tx.$executeRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
     const order = await tx.order.findUnique({ where: { id: orderId }, include: { items: true } });
     if (!order) throw new OrderEditError("ההזמנה לא נמצאה");
+    if (order.status === "paid" && (order.codAmount != null) !== (input.codAmount != null)) {
+      throw new OrderEditError(order.codAmount != null
+        ? "ההזמנה כבר אושרה במזומן לשליח — אי אפשר לבטל את התשלום במזומן"
+        : "ההזמנה כבר שולמה — אי אפשר להעביר אותה לתשלום במזומן לשליח");
+    }
     const existing = new Map(order.items.map((i) => [i.id, i]));
 
     const productIds = [...new Set(input.items.map((i) => i.productId).filter((id): id is string => !!id))];
@@ -273,6 +292,7 @@ export async function applyOrderEdit(orderId: string, input: OrderEditInput) {
         pudoCodeDestination: input.deliveryMode === "epost" ? input.pudoCodeDestination : null,
         pudoPointName: input.deliveryMode === "epost" ? input.pudoPointName : null,
         delivery: input.delivery,
+        codAmount: input.codAmount,
         subtotal,
         total,
       },

@@ -205,6 +205,7 @@ interface OrderForAdminSms {
   deliveryMode?: string | null;
   pudoPointName?: string | null;
   orderStage?: string | null;
+  codAmount?: number | null;
   items: { quantity: number; size: string; color?: string | null; price: number; productName?: string | null; product?: { nameHe: string } | null }[];
 }
 
@@ -218,7 +219,8 @@ export function newOrderAdminMessage(order: OrderForAdminSms): string {
     order.deliveryMode === "epost" ? `נקודת איסוף: ${order.pudoPointName ?? ""} (${order.city})` :
     `משלוח לכתובת: ${order.address}${order.floor ? `, קומה ${order.floor}` : ""}${order.apartment ? `, דירה ${order.apartment}` : ""}, ${order.city}`;
   const preorderLine = order.orderStage === PREORDER_STAGE ? "הזמנה מוקדמת — ממתינה לשחרור\n" : "";
-  return `${preorderLine}הזמנה #${order.id.slice(-6).toUpperCase()}\nלקוח: ${order.customerName}\nטל: ${order.customerPhone}\nסה"כ: ₪${order.total}\n${deliveryLine}\n\n${itemLines}`;
+  const codLine = order.codAmount != null ? `מזומן לשליח: ₪${order.codAmount} — יש לפתוח משלוח ב-HFD ידנית\n` : "";
+  return `${preorderLine}${codLine}הזמנה #${order.id.slice(-6).toUpperCase()}\nלקוח: ${order.customerName}\nטל: ${order.customerPhone}\nסה"כ: ₪${order.total}\n${deliveryLine}\n\n${itemLines}`;
 }
 
 // ── notifyOrderConfirmation: "thank you for your order" SMS ──────────────
@@ -248,6 +250,29 @@ export async function notifyOrderConfirmation(order: OrderForConfirmationSms & {
 
   const template = await getSmsTemplate(order.preorder ? "sms.preorderConfirmation" : "sms.orderConfirmation");
   await sendSMS(order.customerPhone, renderSmsTemplate(template, orderConfirmationVars(order)));
+}
+
+/**
+ * The approval text of a cash-on-delivery order, in place of the usual
+ * confirmation: what was ordered, where it goes, and the cash for the courier.
+ */
+export async function notifyCodConfirmation(order: OrderForConfirmationSms & {
+  customerPhone: string;
+  codAmount: number;
+  address: string;
+  floor?: string | null;
+  apartment?: string | null;
+  city: string;
+}): Promise<void> {
+  if (!order.customerPhone) return;
+  const template = (await getSmsTemplate("sms.codConfirmation")).trim();
+  if (!template) return;
+  const address = `${order.address}${order.floor ? `, קומה ${order.floor}` : ""}${order.apartment ? `, דירה ${order.apartment}` : ""}, ${order.city}`;
+  await sendSMS(order.customerPhone, renderSmsTemplate(template, {
+    ...orderConfirmationVars(order),
+    address,
+    cod: String(order.codAmount),
+  }));
 }
 
 /** Tell the buyer their preorder was released: packed and handed to shipping. */

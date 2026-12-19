@@ -50,6 +50,19 @@ export const SMS_TEMPLATES: Record<string, SmsTemplateDef> = {
     ],
     group: SMS_GROUP_GENERAL,
   },
+  "sms.codConfirmation": {
+    label: "אישור הזמנה — מזומן לשליח",
+    description: "נשלח במקום אישור ההזמנה הרגיל, כשמאשרים בניהול הזמנה שהוגדרה בעריכה כמשלוח בתשלום מזומן לשליח",
+    default: "היי {name}! ❤️ ההזמנה שלך ב-SWEBO אושרה (#{orderId}): {items}.\n\nהתשלום במזומן לשליח בעת קבלת החבילה: ₪{cod}.\nנא להכין את הסכום. נעדכן כשההזמנה תצא למשלוח.",
+    placeholders: [
+      { tag: "{name}", desc: "שם הלקוח" },
+      { tag: "{orderId}", desc: "מספר הזמנה (6 ספרות אחרונות)" },
+      { tag: "{items}", desc: "רשימת פריטים בהזמנה" },
+      { tag: "{address}", desc: "כתובת המשלוח" },
+      { tag: "{cod}", desc: "הסכום לתשלום לשליח במזומן" },
+    ],
+    group: SMS_GROUP_GENERAL,
+  },
   "sms.collabOrder": {
     label: "הזמנה חדשה ליוצר תוכן",
     description: "נשלח ליוצר התוכן אחרי כל הזמנה ששולמה עם קוד שיתוף הפעולה שלו (רק שם הלקוח, הסכום והעמלה — בלי טלפון או כתובת)",

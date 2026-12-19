@@ -5,7 +5,8 @@ import { DELETED_PRODUCT_NAME, snapshotImage } from "@/lib/orderItem";
 /**
  * The admin's edit of a placed order: customer, delivery, and every line.
  * Saves through PATCH /api/orders/[id] (lib/orderEdit), which moves stock for
- * a paid order and recomputes the totals.
+ * a paid order and recomputes the totals. Cash on delivery lives here only —
+ * checkout never offers it.
  */
 
 interface EditableItem {
@@ -38,6 +39,8 @@ export interface EditableOrder {
   total: number;
   status: string;
   shipmentNumber: string | null;
+  /** Cash the courier collects; null unless the order is cash on delivery */
+  codAmount: number | null;
   items: EditableItem[];
 }
 
@@ -74,7 +77,8 @@ interface Line {
   savedColor: string;
 }
 
-type Mode = "home" | "epost" | "self";
+/** "cod" is home delivery paid in cash to the courier */
+type Mode = "home" | "cod" | "epost" | "self";
 
 const inputStyle = { background: "var(--cream-dark)", borderColor: "var(--border)", color: "var(--text)" };
 const inputCls = "w-full px-3 py-2 rounded-xl border outline-none text-sm text-right";
@@ -109,8 +113,15 @@ export default function OrderEditor({ order, onClose, onSaved }: {
     apartment: order.apartment ?? "",
   });
   const [mode, setMode] = useState<Mode>(
-    order.deliveryMode === "epost" || order.deliveryMode === "self" ? order.deliveryMode : "home",
+    order.codAmount != null ? "cod"
+      : order.deliveryMode === "epost" || order.deliveryMode === "self" ? order.deliveryMode : "home",
   );
+  // Blank until typed, then filled in from the total when cash is picked
+  const [codAmount, setCodAmount] = useState<string>(order.codAmount != null ? String(order.codAmount) : "");
+  // Once approved, an order keeps its way of paying (lib/orderEdit)
+  const paid = order.status === "paid";
+  const codLocked = paid && order.codAmount != null;
+  const codBlocked = paid && order.codAmount == null;
   const [pudoName, setPudoName] = useState(order.pudoPointName ?? "");
   const [pudoCode, setPudoCode] = useState(order.pudoCodeDestination ?? "");
   const [delivery, setDelivery] = useState(order.delivery);
@@ -174,9 +185,16 @@ export default function OrderEditor({ order, onClose, onSaved }: {
     setLines((prev) => [...prev, { key: `new-${Date.now()}`, productId: null, name: "", color: "", size: "", quantity: 1, price: 0, savedImage: null, savedProductId: null, savedColor: "" }]);
   }
 
+  function pickMode(next: Mode) {
+    if (next === "cod" && codAmount === "") setCodAmount(String(newTotal));
+    setMode(next);
+  }
+
   async function save() {
     setError(null);
     if (lines.length === 0) { setError("בהזמנה חייב להיות לפחות פריט אחד"); return; }
+    const cod = mode === "cod" ? Number(codAmount) : null;
+    if (cod !== null && (codAmount.trim() === "" || !Number.isFinite(cod) || cod < 0)) { setError("יש להזין סכום לתשלום לשליח"); return; }
     if (lines.some((l) => !l.id && !l.productId)) { setError("יש לבחור מוצר לכל פריט חדש"); return; }
     setSaving(true);
     const res = await fetch(`/api/orders/${order.id}`, {
@@ -184,7 +202,8 @@ export default function OrderEditor({ order, onClose, onSaved }: {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         customer,
-        deliveryMode: mode,
+        deliveryMode: mode === "cod" ? "home" : mode,
+        codAmount: cod,
         pudoPointName: pudoName,
         pudoCodeDestination: pudoCode,
         delivery: Number(delivery) || 0,
@@ -247,16 +266,36 @@ export default function OrderEditor({ order, onClose, onSaved }: {
             <h3 className="font-bold text-sm" style={{ color: "var(--text)" }}>משלוח</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label="שיטת משלוח">
-                <select className={inputCls} style={inputStyle} value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
-                  <option value="home">משלוח עד הבית</option>
-                  <option value="epost">נקודת איסוף</option>
-                  <option value="self">איסוף עצמי</option>
+                <select className={inputCls} style={inputStyle} value={mode} onChange={(e) => pickMode(e.target.value as Mode)}>
+                  <option value="home" disabled={codLocked}>משלוח עד הבית</option>
+                  <option value="cod" disabled={codBlocked}>משלוח עד הבית — מזומן לשליח{codBlocked ? " (ההזמנה כבר שולמה)" : ""}</option>
+                  <option value="epost" disabled={codLocked}>נקודת איסוף</option>
+                  <option value="self" disabled={codLocked}>איסוף עצמי</option>
                 </select>
               </Field>
               <Field label="דמי משלוח (₪)">
                 <input className={inputCls} style={inputStyle} type="number" min={0} step="any" inputMode="decimal" value={delivery} onChange={(e) => setDelivery(e.target.value === "" ? 0 : Number(e.target.value))} />
               </Field>
             </div>
+            {mode === "cod" && (
+              <div className="flex flex-col gap-2 p-3 rounded-xl border" style={{ borderColor: "#f59e0b", background: "#fffbeb" }}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Field label="סכום לתשלום לשליח במזומן (₪)">
+                    <input className={inputCls} style={{ ...inputStyle, background: "#fff" }} type="number" min={0} step="any" inputMode="decimal" value={codAmount} onChange={(e) => setCodAmount(e.target.value)} />
+                  </Field>
+                  {codAmount !== "" && Number(codAmount) !== newTotal && (
+                    <button type="button" onClick={() => setCodAmount(String(newTotal))} className="self-end text-xs underline text-right py-2 hover:opacity-70" style={{ color: "#92400e" }}>
+                      עדכן לסה״כ ההזמנה (₪{newTotal})
+                    </button>
+                  )}
+                </div>
+                <p className="text-xs" style={{ color: "#92400e" }}>
+                  {codLocked
+                    ? "ההזמנה כבר אושרה והלקוח קיבל SMS עם הסכום. שינוי הסכום כאן לא שולח הודעה חדשה."
+                    : "אחרי השמירה ההזמנה תחכה לאישור שלך בהזמנות הממתינות. באישור יישלח ללקוח SMS עם פרטי ההזמנה והסכום לתשלום לשליח, והמלאי יעודכן. לא ייפתח משלוח ב-HFD — יש לפתוח אותו ידנית."}
+                </p>
+              </div>
+            )}
             {mode === "epost" && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Field label="שם נקודת האיסוף"><input className={inputCls} style={inputStyle} value={pudoName} onChange={(e) => setPudoName(e.target.value)} /></Field>
@@ -390,7 +429,7 @@ export default function OrderEditor({ order, onClose, onSaved }: {
                 <span className="font-extrabold text-base" style={{ color: "var(--text)" }}>סה״כ: ₪{newTotal}</span>
               </div>
             </div>
-            {totalChanged && (
+            {totalChanged && mode !== "cod" && (
               <p className="text-xs px-3 py-2 rounded-xl" style={{ background: "#fffbeb", color: "#92400e", border: "1px solid #f59e0b" }}>
                 הסכום משתנה מ-₪{order.total} ל-₪{newTotal}. העריכה לא מחייבת ולא מזכה את הלקוח — את ההפרש יש לגבות או להחזיר ב-Hyp.
               </p>

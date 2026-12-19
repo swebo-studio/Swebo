@@ -156,6 +156,11 @@ model Order {
   /// referring site — tells Meta's ads from its unpaid links (lib/channel.ts)
   visitDetail         String?
   device              String?
+  /// Cash on delivery: what the courier collects from the customer, typed in
+  /// by an admin in the order editor. Set only on such orders — they are never
+  /// offered at checkout, never shipped to HFD automatically (the admin opens
+  /// the shipment by hand), and their approval texts the customer this amount.
+  codAmount           Float?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 

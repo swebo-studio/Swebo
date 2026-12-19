@@ -34,7 +34,8 @@ const NEXT_STAGE: Record<Stage, Stage | null> = {
 
 const HFD_BASE = "https://api.hfd.co.il/rest/v2";
 
-function deliveryModeLabel(order: Pick<Order, "deliveryMode" | "pudoPointName">): string {
+function deliveryModeLabel(order: Pick<Order, "deliveryMode" | "pudoPointName" | "codAmount">): string {
+  if (order.codAmount != null) return `משלוח עד הבית — מזומן לשליח ₪${order.codAmount}`;
   if (order.deliveryMode === "self") return "איסוף עצמי";
   if (order.deliveryMode === "epost") return `נקודת איסוף${order.pudoPointName ? ` — ${order.pudoPointName}` : ""}`;
   if (order.deliveryMode === "home") return "משלוח עד הבית";
@@ -94,6 +95,8 @@ interface Order {
   orderStage: Stage;
   shipmentNumber: string | null;
   shipmentRandId: string | null;
+  /** Cash the courier collects; set only on cash-on-delivery orders */
+  codAmount: number | null;
   starred: boolean;
   createdAt: string;
   /** Where the visit the order was placed in came from (lib/channel.ts) */
@@ -280,10 +283,12 @@ export default function AdminOrdersPage() {
     <>
     {pendingPaid && (
       <ConfirmModal
-        message={pendingPaid.orderStage === PREORDER_STAGE
+        message={pendingPaid.codAmount != null
+          ? `לאשר את ההזמנה של ${pendingPaid.customerName} בתשלום מזומן לשליח (₪${pendingPaid.codAmount})? יישלח ללקוח SMS עם פרטי ההזמנה והסכום לתשלום, והמלאי יעודכן. לא ייפתח משלוח ב-HFD — יש לפתוח אותו ידנית.`
+          : pendingPaid.orderStage === PREORDER_STAGE
           ? `לאשר שהתשלום של ${pendingPaid.customerName} (₪${pendingPaid.total}) התקבל ב-Hyp? זו הזמנה מוקדמת: יישלח SMS ללקוח, המלאי יעודכן וההזמנה תעבור להזמנות המוקדמות, בלי משלוח ב-HFD עד השחרור.`
           : `לאשר שהתשלום של ${pendingPaid.customerName} (₪${pendingPaid.total}) התקבל ב-Hyp? יישלח SMS ללקוח, המלאי יעודכן ויפתח משלוח ב-HFD.`}
-        confirmLabel="אשר תשלום"
+        confirmLabel={pendingPaid.codAmount != null ? "אשר הזמנה" : "אשר תשלום"}
         danger={false}
         onConfirm={() => markAsPaid(pendingPaid)}
         onCancel={() => setPendingPaid(null)}
@@ -301,7 +306,7 @@ export default function AdminOrdersPage() {
     {pendingRelease && (
       <ConfirmModal
         message={pendingRelease.length === 1
-          ? `לשחרר את ההזמנה המוקדמת של ${pendingRelease[0].customerName}? ${pendingRelease[0].deliveryMode === "self" ? "ההזמנה תעבור ל״התקבל״ ותישלח ללקוח הודעת SMS." : "ייפתח משלוח ב-HFD, ההזמנה תעבור ל״התקבל״ ותישלח ללקוח הודעת SMS."}`
+          ? `לשחרר את ההזמנה המוקדמת של ${pendingRelease[0].customerName}? ${pendingRelease[0].deliveryMode === "self" || pendingRelease[0].codAmount != null ? "ההזמנה תעבור ל״התקבל״ ותישלח ללקוח הודעת SMS." : "ייפתח משלוח ב-HFD, ההזמנה תעבור ל״התקבל״ ותישלח ללקוח הודעת SMS."}`
           : `לשחרר ${pendingRelease.length} הזמנות מוקדמות? לכל הזמנה ייפתח משלוח ב-HFD (חוץ מאיסוף עצמי), היא תעבור ל״התקבל״ ותישלח ללקוח הודעת SMS.`}
         confirmLabel={pendingRelease.length === 1 ? "שחרר הזמנה" : `שחרר ${pendingRelease.length} הזמנות`}
         danger={false}
@@ -415,7 +420,7 @@ export default function AdminOrdersPage() {
                   {markingPaid === order.id ? "..." : (
                     <span className="flex items-center gap-1">
                       <svg width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
-                      שולם
+                      {order.codAmount != null ? "אשר" : "שולם"}
                     </span>
                   )}
                 </button>
@@ -437,7 +442,10 @@ export default function AdminOrdersPage() {
                   <svg width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
                 </button>
                 <div className="flex-1 text-right min-w-0">
-                  <p className="font-bold text-sm truncate" style={{ color: "var(--text)" }}>{order.customerName}</p>
+                  <p className="font-bold text-sm truncate" style={{ color: "var(--text)" }}>
+                    {order.customerName}
+                    {order.codAmount != null && <CodBadge amount={order.codAmount} />}
+                  </p>
                   <p className="text-xs truncate" style={{ color: "var(--text-muted)" }}>
                     {order.items.map((i) => `${orderItemName(i)} ×${i.quantity}`).join(" · ")}
                   </p>
@@ -754,8 +762,15 @@ export default function AdminOrdersPage() {
                                 </a>
                               )}
 
-                              {/* Retry HFD: a shipment HFD refused (preorders ship on release) */}
-                              {order.deliveryMode !== "self" && !order.shipmentNumber && order.orderStage !== PREORDER_STAGE && (
+                              {/* Cash on delivery: the admin opens the shipment in HFD */}
+                              {order.codAmount != null && !order.shipmentNumber && (
+                                <p className="text-xs px-3 py-2 rounded-xl" style={{ background: "#fffbeb", color: "#92400e", border: "1px solid #f59e0b" }}>
+                                  הזמנה במזומן לשליח — יש לפתוח את המשלוח ידנית ב-HFD עם גביית מזומן של ₪{order.codAmount}.
+                                </p>
+                              )}
+
+                              {/* Retry HFD: a shipment HFD refused (preorders ship on release, cash on delivery by hand) */}
+                              {order.deliveryMode !== "self" && !order.shipmentNumber && order.orderStage !== PREORDER_STAGE && order.codAmount == null && (
                                 <div className="flex flex-col gap-1">
                                   <button
                                     onClick={() => setPendingShip(order)}
@@ -804,6 +819,15 @@ export default function AdminOrdersPage() {
       )}
     </div>
     </>
+  );
+}
+
+/** Marks a cash-on-delivery order and what the courier collects. */
+function CodBadge({ amount }: { amount: number }) {
+  return (
+    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold mr-2 align-middle" style={{ background: "#fef3c7", color: "#92400e" }}>
+      מזומן לשליח ₪{amount}
+    </span>
   );
 }
 

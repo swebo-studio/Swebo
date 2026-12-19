@@ -9,6 +9,7 @@ const REASONS: Record<string, string> = {
   "not-found": "ההזמנה לא נמצאה",
   "not-paid": "ההזמנה עוד לא שולמה",
   preorder: "זו הזמנה מוקדמת — יש לשחרר אותה מעמודת ההזמנות המוקדמות",
+  cod: "הזמנה במזומן לשליח — את המשלוח יש לפתוח ידנית ב-HFD",
   "no-delivery": "הזמנה באיסוף עצמי — אין מה לשלוח ל-HFD",
   "already-sent": "ההזמנה כבר נשלחה ל-HFD",
   "not-configured": "HFD לא מוגדר",
