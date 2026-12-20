@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { notifyOrderConfirmation, notifyCodConfirmation, notifyPreorderReleased, notifyAdmin, newOrderAdminMessage, checkSmsBalance, notifyCollabOrder } from "@/lib/notify";
+import { notifyOrderConfirmation, notifyCodConfirmation, notifyStorePurchase, notifyPreorderReleased, notifyAdmin, newOrderAdminMessage, checkSmsBalance, notifyCollabOrder } from "@/lib/notify";
 import { shekels } from "@/lib/collab";
 import { createHFDShipment } from "@/lib/hfd";
 import { PREORDER_STAGE } from "@/lib/preorder";
@@ -16,13 +16,22 @@ import { sendMetaPurchase, type MetaBrowserContext } from "@/lib/metaCapi";
  * it is a confirmed order like any other. A real card payment (a paymentId
  * from Hyp) means the customer paid after all, so it drops the cash amount —
  * no one should be asked to pay twice.
+ *
+ * An in-store purchase is complete the moment it is approved: the customer
+ * already has the goods, so it goes straight to "done". That happens here,
+ * before the caller answers, so the admin's list shows it there at once.
  */
 export async function claimPaid(orderId: string, paymentId?: string | null): Promise<boolean> {
   const claimed = await prisma.order.updateMany({
     where: { id: orderId, status: { not: "paid" } },
     data: { status: "paid", ...(paymentId ? { paymentId, codAmount: null } : {}) },
   });
-  return claimed.count > 0;
+  if (claimed.count === 0) return false;
+  await prisma.order.updateMany({
+    where: { id: orderId, deliveryMode: "store" },
+    data: { orderStage: "done" },
+  });
+  return true;
 }
 
 /**
@@ -114,7 +123,7 @@ export async function fulfillPaidOrder(orderId: string, browser?: MetaBrowserCon
   }
 
   // 2. Customer confirmation SMS — a cash-on-delivery order gets its own,
-  //    with the amount for the courier
+  //    with the amount for the courier, and an in-store purchase a receipt
   const items = order.items.map((it) => ({
     nameHe: orderItemName(it),
     quantity: it.quantity,
@@ -123,7 +132,9 @@ export async function fulfillPaidOrder(orderId: string, browser?: MetaBrowserCon
     price: it.price,
   }));
   try {
-    if (order.codAmount != null) {
+    if (order.deliveryMode === "store") {
+      await notifyStorePurchase({ ...order, items });
+    } else if (order.codAmount != null) {
       await notifyCodConfirmation({ ...order, codAmount: order.codAmount, items });
     } else {
       await notifyOrderConfirmation({
@@ -163,27 +174,30 @@ export async function fulfillPaidOrder(orderId: string, browser?: MetaBrowserCon
     console.error("[Post-payment] creator SMS failed:", order.id, e);
   }
 
-  // 3c. Report the sale to Meta's Conversions API (a no-op until configured)
+  // 3c. Report the sale to Meta's Conversions API (a no-op until configured).
+  //     A sale made in the studio, or any order an admin entered by hand, is
+  //     not a website purchase, so Meta never hears of it.
   try {
-    await sendMetaPurchase(order, browser);
+    if (order.deliveryMode !== "store" && !order.manual) await sendMetaPurchase(order, browser);
   } catch (e) {
     console.error("[Post-payment] Meta Purchase failed:", order.id, e);
   }
 
   // 4. Create HFD shipment — a preorder's waits until an admin releases it
   //    (releasePreorder below), and a cash-on-delivery order's is opened by
-  //    the admin by hand
-  if (order.orderStage !== PREORDER_STAGE && order.codAmount == null) {
-    await sendOrderToHFD(order.id, { auto: true });
+  //    the admin by hand. A manual order follows the admin's choice: false
+  //    opens none, true opens one even with free delivery.
+  if (order.orderStage !== PREORDER_STAGE && order.codAmount == null && order.autoHfd !== false) {
+    await sendOrderToHFD(order.id, { auto: order.autoHfd !== true });
   }
 
   // 5. Warn the admins if this order's texts took credits below the line
   await checkSmsBalance().catch((e) => console.error("[Post-payment] SMS balance check failed:", e));
 }
 
-/** Orders HFD delivers: home and pickup point, not self-pickup. */
+/** Orders HFD delivers: home and pickup point, not self-pickup or an in-store purchase. */
 function needsHFD(order: { deliveryMode: string | null; delivery: number; pudoCodeDestination: string | null }): boolean {
-  if (order.deliveryMode) return order.deliveryMode !== "self";
+  if (order.deliveryMode) return order.deliveryMode !== "self" && order.deliveryMode !== "store";
   // Legacy orders saved no delivery mode — the fee told them apart
   return order.delivery > 0 || !!order.pudoCodeDestination;
 }
@@ -327,8 +341,9 @@ export async function releasePreorder(orderId: string): Promise<ReleaseResult> {
 
   // A shipment opened by an earlier attempt that failed afterwards is kept
   let shipmentNumber = order.shipmentNumber;
-  // Cash on delivery: the admin opens the shipment by hand
-  if (!shipmentNumber && needsHFD(order) && order.codAmount == null) {
+  // Cash on delivery: the admin opens the shipment by hand; so too a manual
+  // order the admin chose to ship without HFD
+  if (!shipmentNumber && needsHFD(order) && order.codAmount == null && order.autoHfd !== false) {
     const sent = await sendOrderToHFD(orderId, { quiet: true, release: true });
     if (!sent.ok) {
       const error = RELEASE_ERRORS[sent.reason] ?? "פתיחת המשלוח ב-HFD נכשלה";

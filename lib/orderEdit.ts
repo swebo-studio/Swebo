@@ -1,9 +1,12 @@
 import { prisma } from "@/lib/db";
 import { snapshotImage } from "@/lib/orderItem";
+import { PAYMENT_METHODS, type PaymentMethod } from "@/lib/paymentMethods";
 
 /**
- * An admin's edit of a placed order: customer details, delivery, and the lines
- * themselves (swap a product, colour or size, change quantities and prices,
+ * An admin's edit of a placed order, and an order an admin creates by hand
+ * (createManualOrder, at the end).
+ *
+ * The edit covers customer details, delivery, and the lines themselves (swap a product, colour or size, change quantities and prices,
  * add or remove lines). Everything is saved on the same order in one
  * transaction, so it either all lands or nothing does.
  *
@@ -25,6 +28,11 @@ import { snapshotImage } from "@/lib/orderItem";
  * order but texts that amount and skips HFD (lib/fulfillOrder). Once an order
  * is approved its way of paying stays put: a card order cannot turn into cash
  * after the fact, nor an approved cash order into one that looks paid by card.
+ *
+ * In-store purchase ("store"): a sale made in the SWEBO studio. Like cash on
+ * delivery it exists only here, never at checkout. Its approval skips HFD,
+ * moves the order straight to "done" and texts the customer a receipt
+ * (lib/fulfillOrder). It too is fixed once the order is approved.
  */
 
 const MAX_LINES = 50;
@@ -43,13 +51,17 @@ export interface EditLineInput {
 
 export interface OrderEditInput {
   customer: { name: string; email: string; phone: string; address: string; city: string; floor: string | null; apartment: string | null };
-  deliveryMode: "home" | "epost" | "self";
+  deliveryMode: "home" | "epost" | "self" | "store";
   pudoCodeDestination: string | null;
   pudoPointName: string | null;
   delivery: number;
   discount: number;
   /** Cash for the courier; null when the order is not cash on delivery */
   codAmount: number | null;
+  /** Manual orders only (undefined when not sent): how it was paid */
+  paymentMethod?: PaymentMethod | null;
+  /** Manual orders only: open the HFD shipment on approval */
+  autoHfd?: boolean;
   items: EditLineInput[];
 }
 
@@ -75,7 +87,7 @@ export function parseOrderEdit(body: unknown): { ok: true; input: OrderEditInput
   if (!/^[\d\s()+-]{9,20}$/.test(customer.phone)) return { ok: false, error: "מספר טלפון לא תקין" };
   if (customer.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email)) return { ok: false, error: "כתובת אימייל לא תקינה" };
 
-  const deliveryMode = (["home", "epost", "self"] as const).find((m) => m === b.deliveryMode);
+  const deliveryMode = (["home", "epost", "self", "store"] as const).find((m) => m === b.deliveryMode);
   if (!deliveryMode) return { ok: false, error: "שיטת משלוח לא תקינה" };
   if (deliveryMode === "home" && (!customer.address || !customer.city)) return { ok: false, error: "למשלוח עד הבית צריך כתובת ועיר" };
   const pudoCodeDestination = text(b.pudoCodeDestination, 40) || null;
@@ -114,7 +126,13 @@ export function parseOrderEdit(body: unknown): { ok: true; input: OrderEditInput
       price,
     });
   }
-  return { ok: true, input: { customer, deliveryMode, pudoCodeDestination, pudoPointName, delivery, discount, codAmount, items } };
+  let paymentMethod: PaymentMethod | null | undefined;
+  if (b.paymentMethod !== undefined) {
+    paymentMethod = PAYMENT_METHODS.find((m) => m === b.paymentMethod) ?? null;
+    if (b.paymentMethod !== null && !paymentMethod) return { ok: false, error: "אמצעי תשלום לא תקין" };
+  }
+  const autoHfd = b.autoHfd === undefined ? undefined : b.autoHfd === true;
+  return { ok: true, input: { customer, deliveryMode, pudoCodeDestination, pudoPointName, delivery, discount, codAmount, paymentMethod, autoHfd, items } };
 }
 
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
@@ -183,62 +201,13 @@ export async function applyOrderEdit(orderId: string, input: OrderEditInput) {
         ? "ההזמנה כבר אושרה במזומן לשליח — אי אפשר לבטל את התשלום במזומן"
         : "ההזמנה כבר שולמה — אי אפשר להעביר אותה לתשלום במזומן לשליח");
     }
+    if (order.status === "paid" && (order.deliveryMode === "store") !== (input.deliveryMode === "store")) {
+      throw new OrderEditError(order.deliveryMode === "store"
+        ? "ההזמנה כבר אושרה כקנייה בחנות — אי אפשר לשנות את שיטת המשלוח"
+        : "ההזמנה כבר אושרה — אי אפשר להעביר אותה לקנייה בחנות");
+    }
     const existing = new Map(order.items.map((i) => [i.id, i]));
-
-    const productIds = [...new Set(input.items.map((i) => i.productId).filter((id): id is string => !!id))];
-    const products = await tx.product.findMany({
-      where: { id: { in: productIds } },
-      include: { colors: { include: { sizes: true, images: true } } },
-    });
-    const productMap = new Map(products.map((p) => [p.id, p]));
-
-    // Each line as it will be saved
-    const lines = input.items.map((line) => {
-      const before = line.id ? existing.get(line.id) : undefined;
-      if (line.id && !before) throw new OrderEditError("פריט לא שייך להזמנה הזו — רעננו את הדף ונסו שוב");
-
-      if (!line.productId) {
-        // A deleted product's line: it keeps what it was, only its quantity
-        // and price can change
-        if (before!.productId) throw new OrderEditError("יש לבחור מוצר לכל פריט");
-        return {
-          id: before!.id, productId: null, productName: before!.productName, productImage: before!.productImage,
-          color: before!.color, size: before!.size, quantity: line.quantity, price: line.price, preorder: before!.preorder,
-        };
-      }
-
-      const product = productMap.get(line.productId);
-      if (!product) throw new OrderEditError("מוצר לא נמצא");
-      // A line left as it was is not re-checked against the product: its
-      // colour or size may have been renamed since, and that must not block
-      // fixing a phone number
-      const untouched = before && before.productId === line.productId && before.color === line.color && before.size === line.size;
-      let color = line.color;
-      if (untouched) {
-        // keep as bought
-      } else if (product.colors.length > 0) {
-        const colorRow = product.colors.find((c) => c.nameHe === color);
-        if (!colorRow) throw new OrderEditError(`יש לבחור צבע ל${product.nameHe}`);
-        if (colorRow.sizes.length > 0 && !colorRow.sizes.some((s) => s.size === line.size)) {
-          throw new OrderEditError(`יש לבחור מידה ל${product.nameHe} (${colorRow.nameHe})`);
-        }
-      } else {
-        color = null;
-      }
-      // Same product and colour as before: keep the copy taken at purchase
-      const unchanged = before && before.productId === product.id && before.color === color;
-      return {
-        id: before?.id,
-        productId: product.id,
-        productName: unchanged && before.productName ? before.productName : product.nameHe,
-        productImage: unchanged && before.productImage ? before.productImage : snapshotImage(product, color),
-        color,
-        size: line.size,
-        quantity: line.quantity,
-        price: line.price,
-        preorder: unchanged ? before.preorder : product.preorder,
-      };
-    });
+    const lines = await buildLines(tx, input.items, existing);
 
     // Stock moves by the difference, only for an order that took its stock
     if (order.status === "paid") {
@@ -261,10 +230,7 @@ export async function applyOrderEdit(orderId: string, input: OrderEditInput) {
       for (const d of moves.filter((m) => m.n < 0)) await moveStock(tx, d.key, d.n, d.label);
     }
 
-    const linesTotal = lines.reduce((s, l) => s + l.price * l.quantity, 0);
-    const discount = Math.min(input.discount, linesTotal);
-    const subtotal = Math.round((linesTotal - discount) * 100) / 100;
-    const total = Math.round((subtotal + input.delivery) * 100) / 100;
+    const { subtotal, total } = sums(lines, input);
 
     const keptIds = new Set(lines.map((l) => l.id).filter(Boolean));
     await tx.orderItem.deleteMany({ where: { orderId, id: { notIn: [...keptIds] as string[] } } });
@@ -277,24 +243,172 @@ export async function applyOrderEdit(orderId: string, input: OrderEditInput) {
       else await tx.orderItem.create({ data: { ...data, orderId } });
     }
 
-    const self = input.deliveryMode === "self";
     return tx.order.update({
       where: { id: orderId },
       data: {
-        customerName: input.customer.name,
-        customerEmail: input.customer.email,
-        customerPhone: input.customer.phone,
-        address: self ? input.customer.address || "איסוף עצמי" : input.customer.address,
-        city: input.customer.city,
-        floor: input.customer.floor,
-        apartment: input.customer.apartment,
-        deliveryMode: input.deliveryMode,
-        pudoCodeDestination: input.deliveryMode === "epost" ? input.pudoCodeDestination : null,
-        pudoPointName: input.deliveryMode === "epost" ? input.pudoPointName : null,
-        delivery: input.delivery,
-        codAmount: input.codAmount,
+        ...orderFields(input),
+        // A manual order's own choices; a website order has none to edit
+        ...(order.manual && input.paymentMethod !== undefined
+          ? { paymentMethod: input.codAmount != null ? null : input.paymentMethod, autoHfd: hfdChoice(input) }
+          : {}),
         subtotal,
         total,
+      },
+      include: { items: { include: { product: true } } },
+    });
+  });
+}
+
+/** What a line becomes when saved, for both an edit and a new manual order. */
+async function buildLines(tx: Tx, items: EditLineInput[], existing: Map<string, OrderItemRow>) {
+  const productIds = [...new Set(items.map((i) => i.productId).filter((id): id is string => !!id))];
+  const products = await tx.product.findMany({
+    where: { id: { in: productIds } },
+    include: { colors: { include: { sizes: true, images: true } } },
+  });
+  const productMap = new Map(products.map((p) => [p.id, p]));
+
+  return items.map((line) => {
+    const before = line.id ? existing.get(line.id) : undefined;
+    if (line.id && !before) throw new OrderEditError("פריט לא שייך להזמנה הזו — רעננו את הדף ונסו שוב");
+
+    if (!line.productId) {
+      // A deleted product's line: it keeps what it was, only its quantity
+      // and price can change
+      if (!before || before.productId) throw new OrderEditError("יש לבחור מוצר לכל פריט");
+      return {
+        id: before.id, productId: null, productName: before.productName, productImage: before.productImage,
+        color: before.color, size: before.size, quantity: line.quantity, price: line.price, preorder: before.preorder,
+      };
+    }
+
+    const product = productMap.get(line.productId);
+    if (!product) throw new OrderEditError("מוצר לא נמצא");
+    // A line left as it was is not re-checked against the product: its
+    // colour or size may have been renamed since, and that must not block
+    // fixing a phone number
+    const untouched = before && before.productId === line.productId && before.color === line.color && before.size === line.size;
+    let color = line.color;
+    if (untouched) {
+      // keep as bought
+    } else if (product.colors.length > 0) {
+      const colorRow = product.colors.find((c) => c.nameHe === color);
+      if (!colorRow) throw new OrderEditError(`יש לבחור צבע ל${product.nameHe}`);
+      if (colorRow.sizes.length > 0 && !colorRow.sizes.some((s) => s.size === line.size)) {
+        throw new OrderEditError(`יש לבחור מידה ל${product.nameHe} (${colorRow.nameHe})`);
+      }
+    } else {
+      color = null;
+    }
+    // Same product and colour as before: keep the copy taken at purchase
+    const unchanged = before && before.productId === product.id && before.color === color;
+    return {
+      id: before?.id,
+      productId: product.id,
+      productName: unchanged && before.productName ? before.productName : product.nameHe,
+      productImage: unchanged && before.productImage ? before.productImage : snapshotImage(product, color),
+      color,
+      size: line.size,
+      quantity: line.quantity,
+      price: line.price,
+      preorder: unchanged ? before.preorder : product.preorder,
+    };
+  });
+}
+
+type OrderItemRow = Awaited<ReturnType<Tx["orderItem"]["findMany"]>>[number];
+
+/** subtotal = lines − discount and total = subtotal + delivery, as checkout sums them. */
+function sums(lines: { price: number; quantity: number }[], input: Pick<OrderEditInput, "discount" | "delivery">) {
+  const linesTotal = lines.reduce((s, l) => s + l.price * l.quantity, 0);
+  const discount = Math.min(input.discount, linesTotal);
+  const subtotal = Math.round((linesTotal - discount) * 100) / 100;
+  const total = Math.round((subtotal + input.delivery) * 100) / 100;
+  return { subtotal, total };
+}
+
+/** The customer and delivery columns, shared by an edit and a new order. */
+function orderFields(input: OrderEditInput) {
+  const self = input.deliveryMode === "self";
+  const store = input.deliveryMode === "store";
+  return {
+    customerName: input.customer.name,
+    customerEmail: input.customer.email,
+    customerPhone: input.customer.phone,
+    address: self ? input.customer.address || "איסוף עצמי"
+      : store ? input.customer.address || "קנייה בחנות"
+      : input.customer.address,
+    city: input.customer.city,
+    floor: input.customer.floor,
+    apartment: input.customer.apartment,
+    deliveryMode: input.deliveryMode,
+    pudoCodeDestination: input.deliveryMode === "epost" ? input.pudoCodeDestination : null,
+    pudoPointName: input.deliveryMode === "epost" ? input.pudoPointName : null,
+    delivery: input.delivery,
+    codAmount: input.codAmount,
+  };
+}
+
+/** HFD only delivers home and pickup-point orders, and cash on delivery is opened by hand. */
+function hfdChoice(input: OrderEditInput): boolean {
+  const ships = input.deliveryMode === "home" || input.deliveryMode === "epost";
+  return ships && input.codAmount == null && input.autoHfd === true;
+}
+
+// ── Manual orders ────────────────────────────────────────────────────────
+
+/** "pending" waits for approval in the pending list; the rest are approved at once, in that stage. */
+export const MANUAL_STATUSES = ["pending", "preorder", "received", "packed", "shipped", "done"] as const;
+export type ManualStatus = typeof MANUAL_STATUSES[number];
+
+export interface ManualOrderInput extends OrderEditInput {
+  status: ManualStatus;
+}
+
+/** A new manual order's request body: an edit's fields, all lines new, plus the status. */
+export function parseManualOrder(body: unknown): { ok: true; input: ManualOrderInput } | { ok: false; error: string } {
+  const parsed = parseOrderEdit(body);
+  if (!parsed.ok) return parsed;
+  const b = (body ?? {}) as Record<string, unknown>;
+  if (parsed.input.items.some((i) => i.id || !i.productId)) return { ok: false, error: "יש לבחור מוצר לכל פריט" };
+  const status = MANUAL_STATUSES.find((s) => s === b.status);
+  if (!status) return { ok: false, error: "סטטוס הזמנה לא תקין" };
+  if (parsed.input.codAmount == null && !parsed.input.paymentMethod) return { ok: false, error: "יש לבחור אמצעי תשלום" };
+  return { ok: true, input: { ...parsed.input, status } };
+}
+
+/**
+ * Creates an order an admin entered by hand. It lands in the same table as a
+ * website order, so the orders list, the dashboard and the analytics count it
+ * like any other. A pending one waits in the pending list for approval; any
+ * other status is approved here, and the caller then runs fulfillPaidOrder
+ * for the stock, the customer's SMS and (when chosen) the HFD shipment.
+ * An in-store purchase is complete on approval, so it is always "done".
+ */
+export async function createManualOrder(input: ManualOrderInput) {
+  return prisma.$transaction(async (tx) => {
+    const lines = await buildLines(tx, input.items, new Map());
+    const { subtotal, total } = sums(lines, input);
+    const approved = input.status !== "pending";
+    const stage = !approved
+      ? (lines.some((l) => l.preorder) ? "preorder" : "received")
+      : input.deliveryMode === "store" ? "done" : input.status;
+    return tx.order.create({
+      data: {
+        ...orderFields(input),
+        subtotal,
+        total,
+        status: approved ? "paid" : "pending",
+        orderStage: stage,
+        manual: true,
+        paymentMethod: input.codAmount != null ? null : input.paymentMethod,
+        autoHfd: hfdChoice(input),
+        items: {
+          create: lines.map((l) => ({
+            productId: l.productId, productName: l.productName, productImage: l.productImage,
+            color: l.color, size: l.size, quantity: l.quantity, price: l.price, preorder: l.preorder,
+          })),
+        },
       },
       include: { items: { include: { product: true } } },
     });

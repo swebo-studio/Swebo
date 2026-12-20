@@ -22,8 +22,12 @@ export async function alertStalePendingOrders(): Promise<number> {
     where: {
       status: "pending",
       pendingAlertAt: null,
-      // Cash on delivery waits for the admin's own approval, not a payment
+      // Cash on delivery and in-store purchases wait for the admin's own
+      // approval, not a payment (deliveryMode is null on legacy orders)
       codAmount: null,
+      // …as does any order an admin entered by hand
+      manual: false,
+      OR: [{ deliveryMode: null }, { deliveryMode: { not: "store" } }],
       createdAt: { lte: new Date(now - STALE_AFTER_MS), gte: new Date(now - LOOK_BACK_MS) },
     },
     orderBy: { createdAt: "asc" },

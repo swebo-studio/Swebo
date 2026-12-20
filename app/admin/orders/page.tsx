@@ -5,6 +5,7 @@ import ConfirmModal from "@/components/ConfirmModal";
 import OrderEditor from "@/components/OrderEditor";
 import { PREORDER_STAGE, preorderEstimate } from "@/lib/preorder";
 import { orderItemName, orderItemImage } from "@/lib/orderItem";
+import { PAYMENT_METHOD_LABEL } from "@/lib/paymentMethods";
 
 const STAGE_ICONS: Record<string, React.ReactNode> = {
   preorder: <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>,
@@ -37,6 +38,7 @@ const HFD_BASE = "https://api.hfd.co.il/rest/v2";
 function deliveryModeLabel(order: Pick<Order, "deliveryMode" | "pudoPointName" | "codAmount">): string {
   if (order.codAmount != null) return `משלוח עד הבית — מזומן לשליח ₪${order.codAmount}`;
   if (order.deliveryMode === "self") return "איסוף עצמי";
+  if (order.deliveryMode === "store") return "קנייה בחנות";
   if (order.deliveryMode === "epost") return `נקודת איסוף${order.pudoPointName ? ` — ${order.pudoPointName}` : ""}`;
   if (order.deliveryMode === "home") return "משלוח עד הבית";
   return "משלוח עד הבית"; // legacy orders with no deliveryMode saved
@@ -102,7 +104,18 @@ interface Order {
   /** Where the visit the order was placed in came from (lib/channel.ts) */
   visitSource: string | null;
   visitDetail: string | null;
+  /** Entered by an admin in "הזמנה חדשה", with how it was paid and the HFD choice */
+  manual: boolean;
+  paymentMethod: string | null;
+  autoHfd: boolean | null;
   items: OrderItem[];
+}
+
+/** How the order was paid, for the order's details */
+function paymentLabel(order: Pick<Order, "manual" | "paymentMethod" | "codAmount">): string {
+  if (order.codAmount != null) return "מזומן לשליח";
+  if (order.manual) return order.paymentMethod ? PAYMENT_METHOD_LABEL[order.paymentMethod] ?? order.paymentMethod : "—";
+  return "אשראי באתר (Hyp)";
 }
 
 export default function AdminOrdersPage() {
@@ -117,6 +130,7 @@ export default function AdminOrdersPage() {
   const [markingPaid, setMarkingPaid] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Order | null>(null);
   const [editing, setEditing] = useState<Order | null>(null);
+  const [creating, setCreating] = useState(false);
   const [pendingPaid, setPendingPaid] = useState<Order | null>(null);
   const [pendingShip, setPendingShip] = useState<Order | null>(null);
   const [shipping, setShipping] = useState<string | null>(null);
@@ -178,8 +192,9 @@ export default function AdminOrdersPage() {
       body: JSON.stringify({ status: "paid" }),
     });
     if (res.ok) {
+      const data = await res.json().catch(() => null);
       setOrders((prev) =>
-        prev.map((o) => o.id === order.id ? { ...o, status: "paid" } : o)
+        prev.map((o) => o.id === order.id ? { ...o, status: "paid", ...(data?.orderStage ? { orderStage: data.orderStage } : {}) } : o)
       );
     }
     setMarkingPaid(null);
@@ -283,12 +298,16 @@ export default function AdminOrdersPage() {
     <>
     {pendingPaid && (
       <ConfirmModal
-        message={pendingPaid.codAmount != null
+        message={pendingPaid.deliveryMode === "store"
+          ? `לאשר את הקנייה בחנות של ${pendingPaid.customerName} (₪${pendingPaid.total})? ההזמנה תעבור ישירות להזמנות שבוצעו, המלאי יעודכן ויישלח ללקוח SMS עם פירוט הרכישה. לא ייפתח משלוח ב-HFD.`
+          : pendingPaid.manual && pendingPaid.codAmount == null
+          ? `לאשר את ההזמנה הידנית של ${pendingPaid.customerName} (₪${pendingPaid.total}, ${paymentLabel(pendingPaid)})? המלאי יעודכן ויישלח ללקוח SMS אישור עם הפריטים${pendingPaid.orderStage === PREORDER_STAGE ? ". זו הזמנה מוקדמת — המשלוח ייפתח בשחרור." : pendingPaid.autoHfd ? " וייפתח משלוח ב-HFD." : ". לא ייפתח משלוח ב-HFD."}`
+          : pendingPaid.codAmount != null
           ? `לאשר את ההזמנה של ${pendingPaid.customerName} בתשלום מזומן לשליח (₪${pendingPaid.codAmount})? יישלח ללקוח SMS עם פרטי ההזמנה והסכום לתשלום, והמלאי יעודכן. לא ייפתח משלוח ב-HFD — יש לפתוח אותו ידנית.`
           : pendingPaid.orderStage === PREORDER_STAGE
           ? `לאשר שהתשלום של ${pendingPaid.customerName} (₪${pendingPaid.total}) התקבל ב-Hyp? זו הזמנה מוקדמת: יישלח SMS ללקוח, המלאי יעודכן וההזמנה תעבור להזמנות המוקדמות, בלי משלוח ב-HFD עד השחרור.`
           : `לאשר שהתשלום של ${pendingPaid.customerName} (₪${pendingPaid.total}) התקבל ב-Hyp? יישלח SMS ללקוח, המלאי יעודכן ויפתח משלוח ב-HFD.`}
-        confirmLabel={pendingPaid.codAmount != null ? "אשר הזמנה" : "אשר תשלום"}
+        confirmLabel={pendingPaid.codAmount != null || pendingPaid.deliveryMode === "store" || pendingPaid.manual ? "אשר הזמנה" : "אשר תשלום"}
         danger={false}
         onConfirm={() => markAsPaid(pendingPaid)}
         onCancel={() => setPendingPaid(null)}
@@ -306,12 +325,28 @@ export default function AdminOrdersPage() {
     {pendingRelease && (
       <ConfirmModal
         message={pendingRelease.length === 1
-          ? `לשחרר את ההזמנה המוקדמת של ${pendingRelease[0].customerName}? ${pendingRelease[0].deliveryMode === "self" || pendingRelease[0].codAmount != null ? "ההזמנה תעבור ל״התקבל״ ותישלח ללקוח הודעת SMS." : "ייפתח משלוח ב-HFD, ההזמנה תעבור ל״התקבל״ ותישלח ללקוח הודעת SMS."}`
+          ? `לשחרר את ההזמנה המוקדמת של ${pendingRelease[0].customerName}? ${pendingRelease[0].deliveryMode === "self" || pendingRelease[0].deliveryMode === "store" || pendingRelease[0].codAmount != null ? "ההזמנה תעבור ל״התקבל״ ותישלח ללקוח הודעת SMS." : "ייפתח משלוח ב-HFD, ההזמנה תעבור ל״התקבל״ ותישלח ללקוח הודעת SMS."}`
           : `לשחרר ${pendingRelease.length} הזמנות מוקדמות? לכל הזמנה ייפתח משלוח ב-HFD (חוץ מאיסוף עצמי), היא תעבור ל״התקבל״ ותישלח ללקוח הודעת SMS.`}
         confirmLabel={pendingRelease.length === 1 ? "שחרר הזמנה" : `שחרר ${pendingRelease.length} הזמנות`}
         danger={false}
         onConfirm={() => releaseOrders(pendingRelease)}
         onCancel={() => setPendingRelease(null)}
+      />
+    )}
+    {creating && (
+      <OrderEditor
+        order={null}
+        onClose={() => setCreating(false)}
+        onSaved={(saved) => {
+          const created = saved as unknown as Order;
+          setOrders((prev) => [created, ...prev]);
+          setCreating(false);
+          // Show it where it landed: its stage's tab, opened; a pending one sits in the list above
+          setQuery("");
+          setMetaAdsOnly(false);
+          if (created.status === "paid") { setActiveStage(created.orderStage); setExpandedId(created.id); }
+          else setPendingCollapsed(false);
+        }}
       />
     )}
     {editing && (
@@ -334,6 +369,17 @@ export default function AdminOrdersPage() {
       />
     )}
     <div className="flex flex-col h-full" style={{ minHeight: "calc(100vh - 80px)" }}>
+
+      {/* A new order entered by hand */}
+      <div className="flex justify-start mb-3">
+        <button
+          onClick={() => setCreating(true)}
+          className="px-4 py-2.5 rounded-xl text-sm font-bold transition-opacity hover:opacity-80"
+          style={{ background: "var(--text)", color: "var(--cream)" }}
+        >
+          + הזמנה חדשה
+        </button>
+      </div>
 
       {/* Search — name, phone or e-mail, across every stage */}
       <div className="relative mb-4">
@@ -420,7 +466,7 @@ export default function AdminOrdersPage() {
                   {markingPaid === order.id ? "..." : (
                     <span className="flex items-center gap-1">
                       <svg width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
-                      {order.codAmount != null ? "אשר" : "שולם"}
+                      {order.codAmount != null || order.deliveryMode === "store" || order.manual ? "אשר" : "שולם"}
                     </span>
                   )}
                 </button>
@@ -445,6 +491,8 @@ export default function AdminOrdersPage() {
                   <p className="font-bold text-sm truncate" style={{ color: "var(--text)" }}>
                     {order.customerName}
                     {order.codAmount != null && <CodBadge amount={order.codAmount} />}
+                    {order.deliveryMode === "store" && <StoreBadge />}
+                    {order.manual && <ManualBadge />}
                   </p>
                   <p className="text-xs truncate" style={{ color: "var(--text-muted)" }}>
                     {order.items.map((i) => `${orderItemName(i)} ×${i.quantity}`).join(" · ")}
@@ -453,10 +501,15 @@ export default function AdminOrdersPage() {
                     <a href={`tel:${order.customerPhone}`} className="underline hover:opacity-70" style={{ color: "var(--text)" }}>
                       {order.customerPhone}
                     </a>
-                    <span className="mx-1">·</span>
-                    <a href={`mailto:${order.customerEmail}`} className="underline hover:opacity-70" style={{ color: "var(--text)" }}>
-                      {order.customerEmail}
-                    </a>
+                    {/* A manual order may have no e-mail */}
+                    {order.customerEmail && (
+                      <>
+                        <span className="mx-1">·</span>
+                        <a href={`mailto:${order.customerEmail}`} className="underline hover:opacity-70" style={{ color: "var(--text)" }}>
+                          {order.customerEmail}
+                        </a>
+                      </>
+                    )}
                   </p>
                 </div>
                 <div className="text-left flex-shrink-0">
@@ -633,9 +686,11 @@ export default function AdminOrdersPage() {
                           </a>
                         </td>
                         <td className="px-4 py-3 text-xs whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                          <a href={`mailto:${order.customerEmail}`} className="underline hover:opacity-70" style={{ color: "var(--text)" }}>
-                            {order.customerEmail}
-                          </a>
+                          {order.customerEmail ? (
+                            <a href={`mailto:${order.customerEmail}`} className="underline hover:opacity-70" style={{ color: "var(--text)" }}>
+                              {order.customerEmail}
+                            </a>
+                          ) : <span style={{ color: "var(--text-muted)" }}>—</span>}
                         </td>
                         <td className="px-4 py-3 text-xs whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
                           {deliveryModeLabel(order)}
@@ -684,9 +739,14 @@ export default function AdminOrdersPage() {
                               <p className="text-xs flex items-center gap-2 flex-wrap" style={{ color: "var(--text-muted)" }}>
                                 <span className="font-bold" style={{ color: "var(--text)" }}>מקור ההזמנה:</span>
                                 <SourceBadge order={order} />
-                                {channelOf(order.visitSource, order.visitDetail) == null
+                                {order.manual
+                                  ? "הוזנה ידנית בלוח הבקרה"
+                                  : channelOf(order.visitSource, order.visitDetail) == null
                                   ? "לא ידוע: ההזמנה קדמה למדידת המקור (10.12.2026)"
                                   : order.visitDetail && <span>תיוג הקישור: <span dir="ltr">{order.visitDetail}</span></span>}
+                              </p>
+                              <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                                <span className="font-bold" style={{ color: "var(--text)" }}>אמצעי תשלום:</span> {paymentLabel(order)}
                               </p>
                               {/* Coupon */}
                               {order.couponCode && (
@@ -700,7 +760,7 @@ export default function AdminOrdersPage() {
                                 <p className="font-bold mb-0.5" style={{ color: "var(--text)" }}>
                                   {deliveryModeLabel(order)}
                                 </p>
-                                {order.deliveryMode !== "self" && (
+                                {order.deliveryMode !== "self" && order.deliveryMode !== "store" && (
                                   <p className="text-sm">
                                     {order.address}
                                     {order.floor ? `, קומה ${order.floor}` : ""}
@@ -770,7 +830,7 @@ export default function AdminOrdersPage() {
                               )}
 
                               {/* Retry HFD: a shipment HFD refused (preorders ship on release, cash on delivery by hand) */}
-                              {order.deliveryMode !== "self" && !order.shipmentNumber && order.orderStage !== PREORDER_STAGE && order.codAmount == null && (
+                              {order.deliveryMode !== "self" && order.deliveryMode !== "store" && !order.shipmentNumber && order.orderStage !== PREORDER_STAGE && order.codAmount == null && (
                                 <div className="flex flex-col gap-1">
                                   <button
                                     onClick={() => setPendingShip(order)}
@@ -831,8 +891,29 @@ function CodBadge({ amount }: { amount: number }) {
   );
 }
 
+/** Marks a sale made in the studio. */
+function StoreBadge() {
+  return (
+    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold mr-2 align-middle" style={{ background: "#dcfce7", color: "#166534" }}>
+      קנייה בחנות
+    </span>
+  );
+}
+
+/** Marks an order an admin entered by hand. */
+function ManualBadge() {
+  return (
+    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold mr-2 align-middle" style={{ background: "#ede9fe", color: "#5b21b6" }}>
+      הזמנה ידנית
+    </span>
+  );
+}
+
 /** Where the order came from; Meta ads stand out, orders from before tracking show a dash. */
-function SourceBadge({ order }: { order: Pick<Order, "visitSource" | "visitDetail"> }) {
+function SourceBadge({ order }: { order: Pick<Order, "visitSource" | "visitDetail" | "manual"> }) {
+  if (order.manual) {
+    return <span className="text-xs px-2 py-0.5 rounded-full font-bold" style={{ background: "#ede9fe", color: "#5b21b6" }}>הזמנה ידנית</span>;
+  }
   const channel = channelOf(order.visitSource, order.visitDetail);
   if (!channel) return <span className="text-xs" style={{ color: "var(--text-muted)" }} title="ההזמנה קדמה למדידת המקור">—</span>;
   const ad = channel === "meta_paid";

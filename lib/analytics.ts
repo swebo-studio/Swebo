@@ -159,10 +159,11 @@ export async function getAnalytics(days: RangeDays) {
     // 3. Revenue by the source of the visit the order came from, and the
     //    orders that came from Meta's ads (no customer details)
     prisma.$queryRaw<{ source: string | null; detail: string | null; orders: number; revenue: number }[]>`
-      SELECT "visitSource" AS source, "visitDetail" AS detail, count(*)::int AS orders, coalesce(sum(total), 0)::float AS revenue
+      SELECT CASE WHEN manual THEN 'manual' ELSE "visitSource" END AS source, "visitDetail" AS detail,
+             count(*)::int AS orders, coalesce(sum(total), 0)::float AS revenue
       FROM "Order"
       WHERE status = 'paid' AND "createdAt" >= ${from} AND "createdAt" < ${to}
-      GROUP BY "visitSource", "visitDetail"`,
+      GROUP BY 1, "visitDetail"`,
     prisma.order.findMany({
       where: { status: "paid", visitSource: "meta", createdAt: { gte: from, lt: to } },
       orderBy: { createdAt: "desc" },
@@ -193,7 +194,7 @@ export async function getAnalytics(days: RangeDays) {
       WITH unpaid AS (
         SELECT DISTINCT ON ("customerPhone") "customerPhone", total, "createdAt"
         FROM "Order"
-        WHERE status IN ('pending', 'failed') AND "createdAt" >= ${from} AND "createdAt" < ${abandonedBefore}
+        WHERE status IN ('pending', 'failed') AND NOT manual AND "createdAt" >= ${from} AND "createdAt" < ${abandonedBefore}
         ORDER BY "customerPhone", "createdAt" DESC
       )
       SELECT count(*)::int AS checkouts, coalesce(sum(total), 0)::float AS amount
@@ -264,7 +265,7 @@ export async function getAnalytics(days: RangeDays) {
 
     // 9. Issues
     prisma.order.count({ where: { status: "failed", createdAt: { gte: from, lt: to } } }),
-    prisma.order.count({ where: { status: "pending", createdAt: { gte: from, lt: abandonedBefore } } }),
+    prisma.order.count({ where: { status: "pending", manual: false, createdAt: { gte: from, lt: abandonedBefore } } }),
     prisma.$queryRawUnsafe<{ type: string; kind: string; message: string | null; count: number; last: Date }[]>(`
       SELECT type,
              -- a broken link is about its exact address; the rest, the kind of page
@@ -323,7 +324,8 @@ export async function getAnalytics(days: RangeDays) {
     }));
 
   const f = funnelRows[0];
-  const trackedPurchases = revenueBySourceRows.filter((r) => r.source).reduce((s, r) => s + n(r.orders), 0);
+  // Orders an admin entered by hand came from no visit, so they stay out of the store's conversion
+  const trackedPurchases = revenueBySourceRows.filter((r) => r.source && r.source !== "manual").reduce((s, r) => s + n(r.orders), 0);
 
   // Stock: sizes sold out or running low, per product and colour
   const stock: { productId: string; name: string; variant: string; units: number }[] = [];
@@ -386,7 +388,8 @@ export async function getAnalytics(days: RangeDays) {
       conversion: visitsByChannel[c] > 0 ? ordersByChannel[c] / visitsByChannel[c] : null,
     })),
     metaAdOrders,
-    untrackedOrders: n(revenueBySourceRows.find((r) => !r.source)?.orders),
+    untrackedOrders: revenueBySourceRows.filter((r) => !r.source).reduce((s, r) => s + n(r.orders), 0),
+    manualOrders: revenueBySourceRows.filter((r) => r.source === "manual").reduce((s, r) => s + n(r.orders), 0),
     abandoned: {
       carts: n(abandonedCartRows[0]?.carts),
       cartsAmount: n(abandonedCartRows[0]?.amount),

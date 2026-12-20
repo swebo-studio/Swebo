@@ -63,6 +63,18 @@ export const SMS_TEMPLATES: Record<string, SmsTemplateDef> = {
     ],
     group: SMS_GROUP_GENERAL,
   },
+  "sms.storePurchase": {
+    label: "קנייה בחנות — תודה על הרכישה",
+    description: "נשלח במקום אישור ההזמנה הרגיל, כשמאשרים בניהול הזמנה שהוגדרה בעריכה כקנייה בחנות. ההזמנה עוברת ישירות להזמנות שבוצעו",
+    default: "היי {name}, תודה שביקרת ורכשת אצלנו בסטודיו של SWEBO! 🖤\nמספר הזמנה: {orderId}\nפירוט הרכישה שלך:\n{items}\nסה״כ לתשלום: {total} ₪\nשמחנו לארח אותך ומקווים שנהנית מחוויית הקנייה אצלנו. תתחדש ומחכים לראות אותך שוב!\nSWEBO | BUILD ON UNIQUENESS.",
+    placeholders: [
+      { tag: "{name}", desc: "שם הלקוח" },
+      { tag: "{orderId}", desc: "מספר הזמנה (6 ספרות אחרונות)" },
+      { tag: "{items}", desc: "פירוט הפריטים — שורה לכל פריט עם מידה, כמות ומחיר" },
+      { tag: "{total}", desc: "סכום הרכישה הכולל" },
+    ],
+    group: SMS_GROUP_GENERAL,
+  },
   "sms.collabOrder": {
     label: "הזמנה חדשה ליוצר תוכן",
     description: "נשלח ליוצר התוכן אחרי כל הזמנה ששולמה עם קוד שיתוף הפעולה שלו (רק שם הלקוח, הסכום והעמלה — בלי טלפון או כתובת)",

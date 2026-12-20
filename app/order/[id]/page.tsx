@@ -32,7 +32,8 @@ export default async function OrderPage(
 
   const isPaid = order.status === "paid";
   const isEpost = order.deliveryMode === "epost";
-  const isSelfPickup = order.deliveryMode === "self" || order.address === "איסוף עצמי";
+  // An in-store purchase has no shipping either; it shows like a pickup
+  const isSelfPickup = order.deliveryMode === "self" || order.deliveryMode === "store" || order.address === "איסוף עצמי";
   const orderCode = order.id.slice(-6).toUpperCase();
   const isPreorder = order.orderStage === PREORDER_STAGE;
 

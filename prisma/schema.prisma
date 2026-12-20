@@ -161,6 +161,17 @@ model Order {
   /// offered at checkout, never shipped to HFD automatically (the admin opens
   /// the shipment by hand), and their approval texts the customer this amount.
   codAmount           Float?
+  /// Created by an admin in the dashboard ("הזמנה חדשה"), not at checkout:
+  /// never reported to Meta, never counted as an abandoned checkout.
+  manual              Boolean   @default(false)
+  /// How a manual order was paid: "card" | "cash" | "bit" | "paybox" |
+  /// "transfer". null on website orders (paid through Hyp) and on cash on
+  /// delivery, which codAmount marks.
+  paymentMethod       String?
+  /// The admin's choice for a manual order's HFD shipment on approval: true
+  /// opens it, false never opens it automatically. null is the website's own
+  /// rule (lib/fulfillOrder).
+  autoHfd             Boolean?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 

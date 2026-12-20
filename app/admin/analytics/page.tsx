@@ -158,7 +158,10 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
             r.conversion == null ? "—" : `${pct(r.conversion, 2)} (${num(r.orders)} מתוך ${num(r.visits)})`,
             ils(r.revenue),
           ])}
-          foot={a.untrackedOrders > 0 ? `${num(a.untrackedOrders)} הזמנות בטווח קדמו למדידת התנועה, ולכן אין להן מקור ואינן בטבלה.` : undefined}
+          foot={[
+            a.untrackedOrders > 0 ? `${num(a.untrackedOrders)} הזמנות בטווח קדמו למדידת התנועה, ולכן אין להן מקור ואינן בטבלה.` : "",
+            a.manualOrders > 0 ? `${num(a.manualOrders)} הזמנות ידניות (שהוזנו בלוח הבקרה) לא הגיעו מכניסה לאתר, ולכן אינן בטבלה.` : "",
+          ].filter(Boolean).join(" ") || undefined}
         />
         <MetaCountNote />
         <Table

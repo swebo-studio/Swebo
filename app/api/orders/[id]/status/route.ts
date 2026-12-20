@@ -26,7 +26,9 @@ export async function PATCH(
         console.error("[Admin mark-paid] fulfillment failed:", id, e)
       ));
     }
-    return Response.json({ id, status: "paid" });
+    // An in-store purchase moves straight to "done" on approval (claimPaid)
+    const approved = await prisma.order.findUnique({ where: { id }, select: { orderStage: true } });
+    return Response.json({ id, status: "paid", orderStage: approved?.orderStage });
   }
 
   const order = await prisma.order.update({

@@ -1,12 +1,17 @@
 "use client";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DELETED_PRODUCT_NAME, snapshotImage } from "@/lib/orderItem";
+import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL } from "@/lib/paymentMethods";
 
 /**
  * The admin's edit of a placed order: customer, delivery, and every line.
  * Saves through PATCH /api/orders/[id] (lib/orderEdit), which moves stock for
- * a paid order and recomputes the totals. Cash on delivery lives here only —
- * checkout never offers it.
+ * a paid order and recomputes the totals. Cash on delivery and in-store
+ * purchase live here only — checkout never offers them.
+ *
+ * With no order it creates one by hand ("הזמנה חדשה", POST /api/admin/orders):
+ * the same fields plus how it was paid, whether HFD ships it, and its status.
+ * A manual order keeps its payment method and HFD choice editable here.
  */
 
 interface EditableItem {
@@ -41,8 +46,31 @@ export interface EditableOrder {
   shipmentNumber: string | null;
   /** Cash the courier collects; null unless the order is cash on delivery */
   codAmount: number | null;
+  /** Entered by an admin (lib/orderEdit createManualOrder) */
+  manual?: boolean;
+  paymentMethod?: string | null;
+  autoHfd?: boolean | null;
   items: EditableItem[];
 }
+
+/** A manual order's status at creation: pending waits for approval, the rest are approved at once */
+const NEW_STATUSES: { key: string; label: string }[] = [
+  { key: "received", label: "התקבל" },
+  { key: "packed", label: "ארוז" },
+  { key: "shipped", label: "במשלוח" },
+  { key: "done", label: "בוצע" },
+  { key: "preorder", label: "הזמנה מוקדמת" },
+  { key: "pending", label: "ממתינה לאישור" },
+];
+
+/** The website's own delivery fees (app/api/orders), a starting point for a new order */
+const DELIVERY_FEE: Record<string, number> = { home: 40, cod: 40, epost: 25, self: 0, store: 0 };
+
+const BLANK_ORDER: EditableOrder = {
+  id: "", customerName: "", customerEmail: "", customerPhone: "", address: "", floor: null, apartment: null, city: "",
+  deliveryMode: "home", pudoCodeDestination: null, pudoPointName: null, subtotal: 0, delivery: DELIVERY_FEE.home, total: 0,
+  status: "new", shipmentNumber: null, codAmount: null, manual: true, paymentMethod: null, autoHfd: true, items: [],
+};
 
 interface ProductOption {
   id: string;
@@ -77,12 +105,16 @@ interface Line {
   savedColor: string;
 }
 
-/** "cod" is home delivery paid in cash to the courier */
-type Mode = "home" | "cod" | "epost" | "self";
+/** "cod" is home delivery paid in cash to the courier; "store" a sale made in the studio */
+type Mode = "home" | "cod" | "epost" | "self" | "store";
 
 const inputStyle = { background: "var(--cream-dark)", borderColor: "var(--border)", color: "var(--text)" };
 const inputCls = "w-full px-3 py-2 rounded-xl border outline-none text-sm text-right";
 const round = (n: number) => Math.round(n * 100) / 100;
+
+function emptyLine(): Line {
+  return { key: `new-${Date.now()}-${Math.random()}`, productId: null, name: "", color: "", size: "", quantity: 1, price: 0, savedImage: null, savedProductId: null, savedColor: "" };
+}
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -93,11 +125,15 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-export default function OrderEditor({ order, onClose, onSaved }: {
-  order: EditableOrder;
+export default function OrderEditor({ order: editedOrder, onClose, onSaved }: {
+  /** null creates a new manual order */
+  order: EditableOrder | null;
   onClose: () => void;
   onSaved: (order: EditableOrder) => void;
 }) {
+  const creating = !editedOrder;
+  const order = editedOrder ?? BLANK_ORDER;
+  const manual = creating || !!order.manual;
   const [products, setProducts] = useState<ProductOption[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -107,14 +143,14 @@ export default function OrderEditor({ order, onClose, onSaved }: {
     name: order.customerName,
     phone: order.customerPhone,
     email: order.customerEmail,
-    address: order.address === "איסוף עצמי" ? "" : order.address,
+    address: order.address === "איסוף עצמי" || order.address === "קנייה בחנות" ? "" : order.address,
     city: order.city,
     floor: order.floor ?? "",
     apartment: order.apartment ?? "",
   });
   const [mode, setMode] = useState<Mode>(
     order.codAmount != null ? "cod"
-      : order.deliveryMode === "epost" || order.deliveryMode === "self" ? order.deliveryMode : "home",
+      : order.deliveryMode === "epost" || order.deliveryMode === "self" || order.deliveryMode === "store" ? order.deliveryMode : "home",
   );
   // Blank until typed, then filled in from the total when cash is picked
   const [codAmount, setCodAmount] = useState<string>(order.codAmount != null ? String(order.codAmount) : "");
@@ -122,13 +158,21 @@ export default function OrderEditor({ order, onClose, onSaved }: {
   const paid = order.status === "paid";
   const codLocked = paid && order.codAmount != null;
   const codBlocked = paid && order.codAmount == null;
+  // Same for an in-store purchase: approving it already completed and texted it
+  const storeLocked = paid && order.deliveryMode === "store";
+  const storeBlocked = paid && order.deliveryMode !== "store";
+  const locked = codLocked || storeLocked;
+  // A manual order's payment (cash on delivery is the "cod" mode), HFD choice and, when new, status
+  const [payment, setPayment] = useState<string>(order.paymentMethod ?? "card");
+  const [autoHfd, setAutoHfd] = useState(order.autoHfd ?? false);
+  const [status, setStatus] = useState("received");
   const [pudoName, setPudoName] = useState(order.pudoPointName ?? "");
   const [pudoCode, setPudoCode] = useState(order.pudoCodeDestination ?? "");
   const [delivery, setDelivery] = useState(order.delivery);
   // The coupon's share, which sits on no line: lines − subtotal
   const originalLinesTotal = order.items.reduce((s, i) => s + i.price * i.quantity, 0);
   const [discount, setDiscount] = useState(Math.max(0, round(originalLinesTotal - order.subtotal)));
-  const [lines, setLines] = useState<Line[]>(() => order.items.map((i) => ({
+  const [lines, setLines] = useState<Line[]>(() => creating ? [emptyLine()] : order.items.map((i) => ({
     key: i.id, id: i.id, productId: i.productId, name: i.productName || DELETED_PRODUCT_NAME,
     color: i.color ?? "", size: i.size, quantity: i.quantity, price: i.price,
     savedImage: i.productImage || i.product?.image || null, savedProductId: i.productId, savedColor: i.color ?? "",
@@ -157,7 +201,11 @@ export default function OrderEditor({ order, onClose, onSaved }: {
   const linesTotal = lines.reduce((s, l) => s + (Number(l.price) || 0) * (Number(l.quantity) || 0), 0);
   const appliedDiscount = Math.min(discount || 0, linesTotal);
   const newTotal = round(linesTotal - appliedDiscount + (delivery || 0));
-  const totalChanged = newTotal !== order.total;
+  const totalChanged = !creating && newTotal !== order.total;
+  // HFD delivers home and pickup-point orders; cash on delivery is opened by hand
+  const hfdPossible = mode === "home" || mode === "epost";
+  // A new order is approved on saving unless it is left pending; a store sale is complete at once
+  const approvesNow = creating && status !== "pending";
 
   function updateLine(key: string, patch: Partial<Line>) {
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -182,12 +230,35 @@ export default function OrderEditor({ order, onClose, onSaved }: {
   }
 
   function addLine() {
-    setLines((prev) => [...prev, { key: `new-${Date.now()}`, productId: null, name: "", color: "", size: "", quantity: 1, price: 0, savedImage: null, savedProductId: null, savedColor: "" }]);
+    setLines((prev) => [...prev, emptyLine()]);
   }
 
   function pickMode(next: Mode) {
-    if (next === "cod" && codAmount === "") setCodAmount(String(newTotal));
+    // A new order starts from the website's fee for the delivery picked
+    const fee = creating ? DELIVERY_FEE[next] : next === "store" ? 0 : delivery;
+    if (next === "cod" && codAmount === "") setCodAmount(String(round(newTotal - (delivery || 0) + fee)));
+    // Nothing ships from the studio
+    setDelivery(fee);
+    if (next === "store" && status !== "pending") setStatus("done");
     setMode(next);
+  }
+
+  /** "cod" in the payment list is the cash-on-delivery mode */
+  function pickPayment(next: string) {
+    if (next === "cod") { pickMode("cod"); return; }
+    setPayment(next);
+    if (mode === "cod") pickMode("home");
+  }
+
+  /** How many of a line's product/colour/size are in stock, or null when unknown */
+  function stockOf(line: Line): number | null {
+    const product = line.productId ? productMap.get(line.productId) : undefined;
+    if (!product) return null;
+    if (product.colors.length === 0) return product.stock;
+    const color = product.colors.find((c) => c.nameHe === line.color);
+    if (!color) return null;
+    if (color.sizes.length === 0) return color.stock;
+    return color.sizes.find((s) => s.size === line.size)?.stock ?? null;
   }
 
   async function save() {
@@ -197,10 +268,12 @@ export default function OrderEditor({ order, onClose, onSaved }: {
     if (cod !== null && (codAmount.trim() === "" || !Number.isFinite(cod) || cod < 0)) { setError("יש להזין סכום לתשלום לשליח"); return; }
     if (lines.some((l) => !l.id && !l.productId)) { setError("יש לבחור מוצר לכל פריט חדש"); return; }
     setSaving(true);
-    const res = await fetch(`/api/orders/${order.id}`, {
-      method: "PATCH",
+    const res = await fetch(creating ? "/api/admin/orders" : `/api/orders/${order.id}`, {
+      method: creating ? "POST" : "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        ...(manual ? { paymentMethod: mode === "cod" ? null : payment, autoHfd: hfdPossible && autoHfd } : {}),
+        ...(creating ? { status } : {}),
         customer,
         deliveryMode: mode === "cod" ? "home" : mode,
         codAmount: cod,
@@ -220,7 +293,7 @@ export default function OrderEditor({ order, onClose, onSaved }: {
     }).catch(() => null);
     const data = await res?.json().catch(() => null);
     setSaving(false);
-    if (!res?.ok) { setError(data?.error ?? "השמירה נכשלה — נסו שוב"); return; }
+    if (!res?.ok) { setError(data?.error ?? (creating ? "יצירת ההזמנה נכשלה — נסו שוב" : "השמירה נכשלה — נסו שוב")); return; }
     onSaved(data);
   }
 
@@ -229,7 +302,7 @@ export default function OrderEditor({ order, onClose, onSaved }: {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="עריכת הזמנה"
+        aria-label={creating ? "הזמנה חדשה" : "עריכת הזמנה"}
         className="w-full sm:max-w-2xl sm:rounded-2xl shadow-xl flex flex-col max-h-[100dvh] sm:max-h-[92dvh]"
         style={{ background: "var(--cream)", border: "1px solid var(--border)" }}
         onClick={(e) => e.stopPropagation()}
@@ -237,7 +310,7 @@ export default function OrderEditor({ order, onClose, onSaved }: {
       >
         <div className="flex items-center justify-between px-5 py-4 border-b" style={{ borderColor: "var(--border)" }}>
           <h2 className="font-extrabold text-lg" style={{ color: "var(--text)" }}>
-            עריכת הזמנה <span className="font-mono text-sm" style={{ color: "var(--text-muted)" }}>#{order.id.slice(-6).toUpperCase()}</span>
+            {creating ? "הזמנה חדשה" : <>עריכת הזמנה <span className="font-mono text-sm" style={{ color: "var(--text-muted)" }}>#{order.id.slice(-6).toUpperCase()}</span></>}
           </h2>
           <button onClick={onClose} disabled={saving} className="p-1 hover:opacity-70" aria-label="סגור" style={{ color: "var(--text-muted)" }}>
             <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -267,10 +340,11 @@ export default function OrderEditor({ order, onClose, onSaved }: {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label="שיטת משלוח">
                 <select className={inputCls} style={inputStyle} value={mode} onChange={(e) => pickMode(e.target.value as Mode)}>
-                  <option value="home" disabled={codLocked}>משלוח עד הבית</option>
-                  <option value="cod" disabled={codBlocked}>משלוח עד הבית — מזומן לשליח{codBlocked ? " (ההזמנה כבר שולמה)" : ""}</option>
-                  <option value="epost" disabled={codLocked}>נקודת איסוף</option>
-                  <option value="self" disabled={codLocked}>איסוף עצמי</option>
+                  <option value="home" disabled={locked}>משלוח עד הבית</option>
+                  <option value="cod" disabled={codBlocked || storeLocked}>משלוח עד הבית — מזומן לשליח{codBlocked && !storeLocked ? " (ההזמנה כבר שולמה)" : ""}</option>
+                  <option value="epost" disabled={locked}>נקודת איסוף</option>
+                  <option value="self" disabled={locked}>איסוף עצמי</option>
+                  <option value="store" disabled={storeBlocked}>קנייה בחנות{storeBlocked ? " (ההזמנה כבר אושרה)" : ""}</option>
                 </select>
               </Field>
               <Field label="דמי משלוח (₪)">
@@ -292,9 +366,20 @@ export default function OrderEditor({ order, onClose, onSaved }: {
                 <p className="text-xs" style={{ color: "#92400e" }}>
                   {codLocked
                     ? "ההזמנה כבר אושרה והלקוח קיבל SMS עם הסכום. שינוי הסכום כאן לא שולח הודעה חדשה."
+                    : approvesNow
+                    ? "בשמירה יישלח ללקוח SMS עם פרטי ההזמנה והסכום לתשלום לשליח, והמלאי יעודכן. לא ייפתח משלוח ב-HFD — יש לפתוח אותו ידנית."
                     : "אחרי השמירה ההזמנה תחכה לאישור שלך בהזמנות הממתינות. באישור יישלח ללקוח SMS עם פרטי ההזמנה והסכום לתשלום לשליח, והמלאי יעודכן. לא ייפתח משלוח ב-HFD — יש לפתוח אותו ידנית."}
                 </p>
               </div>
+            )}
+            {mode === "store" && (
+              <p className="text-xs p-3 rounded-xl border" style={{ borderColor: "#16a34a", background: "#f0fdf4", color: "#166534" }}>
+                {storeLocked
+                  ? "קנייה בחנות — ההזמנה כבר אושרה, הועברה להזמנות שבוצעו והלקוח קיבל SMS. שינוי כאן לא שולח הודעה חדשה."
+                  : approvesNow
+                  ? "קנייה בחנות: בשמירה ההזמנה תיכנס ישירות להזמנות שבוצעו, המלאי יעודכן ויישלח ללקוח SMS עם מספר ההזמנה, הפריטים, המידות, הכמויות והסכום. לא ייפתח משלוח ב-HFD."
+                  : "קנייה בחנות: אחרי השמירה ההזמנה תחכה לאישור שלך בהזמנות הממתינות. באישור לא ייפתח משלוח ב-HFD, ההזמנה תעבור ישירות להזמנות שבוצעו, המלאי יעודכן ויישלח ללקוח SMS עם מספר ההזמנה, הפריטים, המידות, הכמויות והסכום."}
+              </p>
             )}
             {mode === "epost" && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -302,7 +387,7 @@ export default function OrderEditor({ order, onClose, onSaved }: {
                 <Field label="קוד נקודה (HFD)"><input className={inputCls} style={inputStyle} dir="ltr" value={pudoCode} onChange={(e) => setPudoCode(e.target.value)} /></Field>
               </div>
             )}
-            {mode !== "self" && (
+            {mode !== "self" && mode !== "store" && (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="col-span-2"><Field label="כתובת"><input className={inputCls} style={inputStyle} value={customer.address} onChange={(e) => setCustomer((c) => ({ ...c, address: e.target.value }))} /></Field></div>
                 <div className="col-span-2"><Field label="עיר"><input className={inputCls} style={inputStyle} value={customer.city} onChange={(e) => setCustomer((c) => ({ ...c, city: e.target.value }))} /></Field></div>
@@ -402,6 +487,15 @@ export default function OrderEditor({ order, onClose, onSaved }: {
                         onChange={(e) => updateLine(line.key, { price: e.target.value === "" ? 0 : Number(e.target.value) })} />
                     </Field>
                   </div>
+                  {order.status !== "paid" && (() => {
+                    // Stock is taken on approval; past what is left it goes to 0 and the admins are warned
+                    const left = stockOf(line);
+                    return left !== null && line.quantity > left ? (
+                      <p className="text-xs" style={{ color: "#92400e" }}>
+                        {left === 0 ? "אין מלאי לפריט הזה" : `במלאי נותרו רק ${left}`} — אפשר להמשיך, והמלאי יתאפס באישור.
+                      </p>
+                    ) : null;
+                  })()}
                 </div>
               );
             })}
@@ -419,7 +513,7 @@ export default function OrderEditor({ order, onClose, onSaved }: {
           <section className="flex flex-col gap-3">
             <h3 className="font-bold text-sm" style={{ color: "var(--text)" }}>סכומים</h3>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="הנחת קופון (₪)">
+              <Field label={manual ? "הנחה (₪)" : "הנחת קופון (₪)"}>
                 <input className={inputCls} style={inputStyle} type="number" min={0} step="any" inputMode="decimal" value={discount} onChange={(e) => setDiscount(e.target.value === "" ? 0 : Number(e.target.value))} />
               </Field>
               <div className="flex flex-col gap-1 text-right text-sm" style={{ color: "var(--text-muted)" }}>
@@ -435,6 +529,50 @@ export default function OrderEditor({ order, onClose, onSaved }: {
               </p>
             )}
           </section>
+
+          {/* Payment, HFD and status — a manual order's own choices */}
+          {manual && (
+            <section className="flex flex-col gap-3">
+              <h3 className="font-bold text-sm" style={{ color: "var(--text)" }}>{creating ? "תשלום וסטטוס" : "תשלום"}</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="אמצעי תשלום">
+                  <select className={inputCls} style={inputStyle} value={mode === "cod" ? "cod" : payment} onChange={(e) => pickPayment(e.target.value)}>
+                    {PAYMENT_METHODS.map((m) => (
+                      <option key={m} value={m} disabled={codLocked}>{PAYMENT_METHOD_LABEL[m]}</option>
+                    ))}
+                    <option value="cod" disabled={codBlocked || storeLocked || mode === "store"}>מזומן לשליח (משלוח עד הבית)</option>
+                  </select>
+                </Field>
+                {creating && (
+                  <Field label="סטטוס ההזמנה">
+                    <select className={inputCls} style={inputStyle} value={status} onChange={(e) => setStatus(e.target.value)}>
+                      {NEW_STATUSES.filter((st) => mode !== "store" || st.key === "done" || st.key === "pending").map((st) => (
+                        <option key={st.key} value={st.key}>{st.label}</option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+              </div>
+              {hfdPossible && (creating || order.status === "pending") && (
+                <label className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: "var(--text)" }}>
+                  <input type="checkbox" className="w-4 h-4" checked={autoHfd} onChange={(e) => setAutoHfd(e.target.checked)} />
+                  לפתוח משלוח ב-HFD אוטומטית {creating ? "ביצירת ההזמנה" : "באישור ההזמנה"}
+                </label>
+              )}
+              {creating && (
+                <p className="text-xs p-3 rounded-xl border" style={{ borderColor: "var(--border)", background: "var(--cream-dark)", color: "var(--text-muted)" }}>
+                  {status === "pending"
+                    ? "ההזמנה תיכנס להזמנות הממתינות. כשתאשר אותה שם — המלאי יעודכן, יישלח ללקוח SMS אישור עם הפריטים"
+                      + (hfdPossible && autoHfd ? " וייפתח משלוח ב-HFD." : ". לא ייפתח משלוח ב-HFD.")
+                    : `בשמירה ההזמנה תיכנס ל״${NEW_STATUSES.find((st) => st.key === (mode === "store" ? "done" : status))?.label}״, המלאי יעודכן ויישלח ללקוח SMS אישור עם הפריטים שרכש`
+                      + (status === "preorder"
+                        ? ". המשלוח ייפתח בשחרור ההזמנה המוקדמת."
+                        : hfdPossible && autoHfd ? " וייפתח משלוח ב-HFD." : ". לא ייפתח משלוח ב-HFD.")}
+                  {" "}ההזמנה תיכנס לנתוני המכירות כמו כל הזמנה, ואפשר לערוך אותה בהמשך.
+                </p>
+              )}
+            </section>
+          )}
         </div>
 
         <div className="px-5 py-4 border-t flex flex-col gap-2" style={{ borderColor: "var(--border)" }}>
@@ -442,7 +580,7 @@ export default function OrderEditor({ order, onClose, onSaved }: {
           <div className="flex gap-3">
             <button onClick={onClose} disabled={saving} className="flex-1 py-3 rounded-xl border font-medium hover:opacity-70" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}>ביטול</button>
             <button onClick={save} disabled={saving || !products} className="flex-1 py-3 rounded-xl font-bold disabled:opacity-50" style={{ background: "var(--text)", color: "var(--cream)" }}>
-              {saving ? "שומר..." : "שמור שינויים"}
+              {saving ? "שומר..." : creating ? "צור הזמנה" : "שמור שינויים"}
             </button>
           </div>
         </div>

@@ -19,6 +19,7 @@ interface Order {
 
 function deliveryLabel(order: Order): string {
   if (order.deliveryMode === "self") return "איסוף עצמי";
+  if (order.deliveryMode === "store") return "קנייה בחנות";
   if (order.deliveryMode === "epost") return `נקודת איסוף — ${order.pudoPointName ?? order.city}`;
   if (order.deliveryMode === "home") return `משלוח — ${order.city}`;
   // fallback for orders created before this feature

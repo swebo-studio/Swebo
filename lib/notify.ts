@@ -1,6 +1,7 @@
 import { prisma } from "./db";
 import { PREORDER_STAGE } from "./preorder";
 import { orderItemName } from "./orderItem";
+import { PAYMENT_METHOD_LABEL } from "./paymentMethods";
 import { SMS_TEMPLATES, STAGE_SMS_TEMPLATE, SMS_LOW_BALANCE_THRESHOLD, stageSmsTemplateKey, preorderReleasedTemplateKey, renderSmsTemplate, smsCost } from "./smsTemplates";
 
 export { renderSmsTemplate };
@@ -206,6 +207,8 @@ interface OrderForAdminSms {
   pudoPointName?: string | null;
   orderStage?: string | null;
   codAmount?: number | null;
+  manual?: boolean;
+  paymentMethod?: string | null;
   items: { quantity: number; size: string; color?: string | null; price: number; productName?: string | null; product?: { nameHe: string } | null }[];
 }
 
@@ -216,11 +219,15 @@ export function newOrderAdminMessage(order: OrderForAdminSms): string {
     .join("\n");
   const deliveryLine =
     order.deliveryMode === "self" ? "איסוף עצמי" :
+    order.deliveryMode === "store" ? "קנייה בחנות — הושלמה" :
     order.deliveryMode === "epost" ? `נקודת איסוף: ${order.pudoPointName ?? ""} (${order.city})` :
     `משלוח לכתובת: ${order.address}${order.floor ? `, קומה ${order.floor}` : ""}${order.apartment ? `, דירה ${order.apartment}` : ""}, ${order.city}`;
   const preorderLine = order.orderStage === PREORDER_STAGE ? "הזמנה מוקדמת — ממתינה לשחרור\n" : "";
   const codLine = order.codAmount != null ? `מזומן לשליח: ₪${order.codAmount} — יש לפתוח משלוח ב-HFD ידנית\n` : "";
-  return `${preorderLine}${codLine}הזמנה #${order.id.slice(-6).toUpperCase()}\nלקוח: ${order.customerName}\nטל: ${order.customerPhone}\nסה"כ: ₪${order.total}\n${deliveryLine}\n\n${itemLines}`;
+  const manualLine = order.manual
+    ? `הזמנה ידנית${order.paymentMethod ? ` — תשלום: ${PAYMENT_METHOD_LABEL[order.paymentMethod] ?? order.paymentMethod}` : ""}\n`
+    : "";
+  return `${manualLine}${preorderLine}${codLine}הזמנה #${order.id.slice(-6).toUpperCase()}\nלקוח: ${order.customerName}\nטל: ${order.customerPhone}\nסה"כ: ₪${order.total}\n${deliveryLine}\n\n${itemLines}`;
 }
 
 // ── notifyOrderConfirmation: "thank you for your order" SMS ──────────────
@@ -273,6 +280,32 @@ export async function notifyCodConfirmation(order: OrderForConfirmationSms & {
     address,
     cod: String(order.codAmount),
   }));
+}
+
+/**
+ * The receipt of an in-store purchase, in place of the usual confirmation:
+ * order number, each item with its size, quantity and price, and the total.
+ */
+export async function notifyStorePurchase(order: Omit<OrderForConfirmationSms, "items"> & {
+  customerPhone: string;
+  items: { nameHe: string; quantity: number; size: string; color?: string | null; price: number }[];
+}): Promise<void> {
+  if (!order.customerPhone) return;
+  const template = (await getSmsTemplate("sms.storePurchase")).trim();
+  if (!template) return;
+  const items = order.items
+    .map((it) => `• ${it.nameHe}${it.color ? ` (${it.color})` : ""} | מידה: ${it.size} | כמות: ${it.quantity} | ₪${formatShekels(it.price * it.quantity)}`)
+    .join("\n");
+  await sendSMS(order.customerPhone, renderSmsTemplate(template, {
+    ...orderConfirmationVars(order),
+    items,
+    total: formatShekels(order.total),
+  }));
+}
+
+/** 249 → "249", 249.5 → "249.50" */
+function formatShekels(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(2);
 }
 
 /** Tell the buyer their preorder was released: packed and handed to shipping. */
