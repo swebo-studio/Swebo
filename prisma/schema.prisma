@@ -64,6 +64,7 @@ model Product {
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
   orderItems    OrderItem[]
+  exchangeItems ExchangeItem[]
   images        ProductImage[]
   colors        ProductColor[]
   promotionItems PromotionItem[]
@@ -172,6 +173,22 @@ model Order {
   /// opens it, false never opens it automatically. null is the website's own
   /// rule (lib/fulfillOrder).
   autoHfd             Boolean?
+  /// Exchange requests opened against this order (Exchange) — kept apart
+  /// from the order itself, so they never count as orders or sales.
+  exchanges           Exchange[]
+  /// Cancelled by an admin from the order editor ("ביטול הזמנה / החזר",
+  /// lib/orderCancel). The refund itself is made by hand outside the site
+  /// (Hyp, cash, Bit…); refundAmount is what the admin typed that the customer
+  /// got back. null on an order cancelled through its HFD shipment, which
+  /// counts as refunded in full.
+  cancelledAt         DateTime?
+  refundAmount        Float?
+  cancelNote          String?
+  /// The order's units went back to stock when it was cancelled
+  cancelRestocked     Boolean   @default(false)
+  /// Cancelled before it was ever paid or approved: no money came in, so it
+  /// stays out of what was collected and refunded (lib/shippingRevenue)
+  cancelledUnpaid     Boolean   @default(false)
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 
@@ -197,6 +214,72 @@ model OrderItem {
   preorder  Boolean @default(false)
   order     Order   @relation(fields: [orderId], references: [id])
   product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+}
+
+/// An exchange request ("קריאת החלפה"), opened by an admin against a
+/// customer's original order. It is not an order: it never counts in orders,
+/// sales or analytics. Its replacement items leave stock the moment it is
+/// opened; the returned items go back to stock only when an admin marks them
+/// received in the studio and in good condition (lib/exchanges.ts).
+model Exchange {
+  id            String   @id @default(cuid())
+  orderId       String
+  order         Order    @relation(fields: [orderId], references: [id])
+  /// "open" | "done" | "cancelled". Done once the replacement was delivered
+  /// and the returned items were checked.
+  status        String   @default("open")
+  /// The replacement's way to the customer: "opened" → "packed" → "shipped"
+  /// → "delivered". Each step texts the customer.
+  stage         String   @default("opened")
+  /// The returned items: "awaiting" until checked in the studio, then "ok"
+  /// (back in stock) or "damaged" (kept out of stock).
+  returnStatus  String   @default("awaiting")
+  returnCheckedAt DateTime?
+  /// Where the replacement goes — copied from the order, editable
+  customerName  String
+  customerPhone String
+  customerEmail String   @default("")
+  address       String
+  floor         String?
+  apartment     String?
+  city          String
+  shipmentNumber String?
+  shipmentRandId String?
+  /// Set while an HFD shipment is being opened, so it is never opened twice
+  hfdSentAt     DateTime?
+  /// The admin's own notes (a price difference, what was agreed)
+  note          String   @default("")
+  /// Whether cancelling put the reserved replacement back in stock — only
+  /// when it had not been shipped yet
+  restockedOnCancel Boolean @default(false)
+  cancelledAt   DateTime?
+  items         ExchangeItem[]
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([orderId])
+  @@index([status])
+}
+
+/// One line of an exchange: "return" is an item of the original order the
+/// customer sends back, "send" the replacement the studio sends out.
+model ExchangeItem {
+  id           String   @id @default(cuid())
+  exchangeId   String
+  exchange     Exchange @relation(fields: [exchangeId], references: [id], onDelete: Cascade)
+  direction    String
+  /// The original order's line a returned item comes from
+  orderItemId  String?
+  /// null once the product is deleted — the line keeps its own copy below
+  productId    String?
+  product      Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productName  String
+  productImage String?
+  color        String?
+  size         String
+  quantity     Int
+
+  @@index([exchangeId])
 }
 
 model Admin {
@@ -437,4 +520,35 @@ model ChangeLog {
   createdAt DateTime @default(now())
 
   @@index([createdAt])
+}
+
+/// The admin's to-do notepad (the chat icon in the admin's top bar): what an
+/// admin still has to do outside the site to finish something done here —
+/// refund in Hyp, open or update a shipment in HFD, arrange a pickup.
+/// Written by the site itself (lib/adminTasks), never typed by hand; ticked
+/// off by an admin. Shared by every admin.
+model AdminTask {
+  id         String    @id @default(cuid())
+  /// "refund" | "charge" | "hfd-cancel" | "hfd-update" | "hfd-open" | "pickup" | "exchange-diff"
+  kind       String
+  /// One open note per subject: a repeat of the same subject updates it
+  /// (e.g. "order-diff:<orderId>"). null = always a new note.
+  key        String?
+  title      String
+  detail     String?
+  /// Money still to move for this note; a "charge"/"refund" pair on the same
+  /// order nets out (lib/adminTasks)
+  amount     Float?
+  orderId    String?
+  exchangeId String?
+  /// Where in the admin the note's subject is
+  href       String?
+  doneAt     DateTime?
+  /// The admin's phone, or "auto" when the site closed it itself
+  doneBy     String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([doneAt])
+  @@index([key])
 }

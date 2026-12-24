@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DELETED_PRODUCT_NAME, snapshotImage } from "@/lib/orderItem";
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL } from "@/lib/paymentMethods";
+import { notifyTasksChanged } from "@/lib/adminTasksClient";
 
 /**
  * The admin's edit of a placed order: customer, delivery, and every line.
@@ -12,6 +13,10 @@ import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL } from "@/lib/paymentMethods";
  * With no order it creates one by hand ("הזמנה חדשה", POST /api/admin/orders):
  * the same fields plus how it was paid, whether HFD ships it, and its status.
  * A manual order keeps its payment method and HFD choice editable here.
+ *
+ * At the bottom, "ביטול הזמנה / החזר" cancels the order at any stage and records
+ * the refund the admin made by hand (POST /api/orders/[id]/refund,
+ * lib/orderCancel). No HFD and no SMS.
  */
 
 interface EditableItem {
@@ -50,6 +55,11 @@ export interface EditableOrder {
   manual?: boolean;
   paymentMethod?: string | null;
   autoHfd?: boolean | null;
+  /** Set once an admin cancelled it here (lib/orderCancel) */
+  cancelledAt?: string | null;
+  refundAmount?: number | null;
+  cancelNote?: string | null;
+  cancelRestocked?: boolean;
   items: EditableItem[];
 }
 
@@ -138,6 +148,12 @@ export default function OrderEditor({ order: editedOrder, onClose, onSaved }: {
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // "ביטול הזמנה / החזר": its window, and what is typed in it
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [refund, setRefund] = useState("");
+  const [restock, setRestock] = useState(true);
+  const [cancelNote, setCancelNote] = useState("");
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
   const [customer, setCustomer] = useState({
     name: order.customerName,
@@ -187,10 +203,15 @@ export default function OrderEditor({ order: editedOrder, onClose, onSaved }: {
 
   // Escape closes, like the other admin dialogs
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !saving) onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || saving) return;
+      // The refund window closes first, the editor on the next press
+      if (cancelOpen) setCancelOpen(false);
+      else onClose();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, saving]);
+  }, [onClose, saving, cancelOpen]);
 
   const productMap = useMemo(() => new Map((products ?? []).map((p) => [p.id, p])), [products]);
   const sortedProducts = useMemo(
@@ -261,6 +282,23 @@ export default function OrderEditor({ order: editedOrder, onClose, onSaved }: {
     return color.sizes.find((s) => s.size === line.size)?.stock ?? null;
   }
 
+  async function cancelOrder() {
+    setCancelError(null);
+    const amount = Number(refund);
+    if (refund.trim() === "" || !Number.isFinite(amount) || amount < 0) { setCancelError("יש להזין כמה זוכה הלקוח (אפשר 0)"); return; }
+    setSaving(true);
+    const res = await fetch(`/api/orders/${order.id}/refund`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refundAmount: amount, restock: paid && restock, note: cancelNote }),
+    }).catch(() => null);
+    const data = await res?.json().catch(() => null);
+    setSaving(false);
+    if (!res?.ok) { setCancelError(data?.error ?? "ביטול ההזמנה נכשל — נסו שוב"); return; }
+    notifyTasksChanged();
+    onSaved(data);
+  }
+
   async function save() {
     setError(null);
     if (lines.length === 0) { setError("בהזמנה חייב להיות לפחות פריט אחד"); return; }
@@ -294,6 +332,7 @@ export default function OrderEditor({ order: editedOrder, onClose, onSaved }: {
     const data = await res?.json().catch(() => null);
     setSaving(false);
     if (!res?.ok) { setError(data?.error ?? (creating ? "יצירת ההזמנה נכשלה — נסו שוב" : "השמירה נכשלה — נסו שוב")); return; }
+    notifyTasksChanged();
     onSaved(data);
   }
 
@@ -525,7 +564,7 @@ export default function OrderEditor({ order: editedOrder, onClose, onSaved }: {
             </div>
             {totalChanged && mode !== "cod" && (
               <p className="text-xs px-3 py-2 rounded-xl" style={{ background: "#fffbeb", color: "#92400e", border: "1px solid #f59e0b" }}>
-                הסכום משתנה מ-₪{order.total} ל-₪{newTotal}. העריכה לא מחייבת ולא מזכה את הלקוח — את ההפרש יש לגבות או להחזיר ב-Hyp.
+                הסכום משתנה מ-₪{order.total} ל-₪{newTotal}. העריכה לא מחייבת ולא מזכה את הלקוח — את ההפרש יש לגבות או להחזיר ב-Hyp{paid ? ", ותזכורת לכך תתווסף למשימות" : ""}.
               </p>
             )}
           </section>
@@ -573,7 +612,107 @@ export default function OrderEditor({ order: editedOrder, onClose, onSaved }: {
               )}
             </section>
           )}
+
+          {/* Cancel / refund — any stage, all by hand: no HFD, no SMS */}
+          {!creating && (order.status === "cancelled" ? (
+            <section className="flex flex-col gap-1 p-3 rounded-xl border text-sm" style={{ borderColor: "var(--maroon)", background: "#fdf2f2", color: "var(--maroon)" }}>
+              <h3 className="font-bold">ההזמנה בוטלה{order.cancelledAt ? ` ב-${new Date(order.cancelledAt).toLocaleDateString("he-IL")}` : ""}</h3>
+              <p className="text-xs">
+                {order.refundAmount != null ? `זוכה ללקוח: ₪${order.refundAmount}` : "בוטלה דרך HFD"}
+                {order.cancelledAt && (order.cancelRestocked ? " · הפריטים הוחזרו למלאי" : " · הפריטים לא הוחזרו למלאי")}
+              </p>
+              {order.cancelNote && <p className="text-xs">הערה: {order.cancelNote}</p>}
+            </section>
+          ) : (
+            <section className="flex flex-col gap-2 pt-4 border-t" style={{ borderColor: "var(--border)" }}>
+              <h3 className="font-bold text-sm" style={{ color: "var(--text)" }}>ביטול הזמנה / החזר</h3>
+              <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                מבטל את ההזמנה בכל שלב שהיא נמצאת ורושם כמה כסף הוחזר ללקוח. את הזיכוי עצמו מבצעים ידנית — האתר לא מזכה, לא פונה ל-HFD ולא שולח SMS.
+              </p>
+              <button
+                type="button"
+                onClick={() => { setCancelError(null); setCancelOpen(true); }}
+                disabled={saving}
+                className="self-start px-4 py-2 rounded-xl text-sm font-bold border hover:opacity-70 disabled:opacity-50"
+                style={{ borderColor: "var(--maroon)", color: "var(--maroon)" }}
+              >
+                ביטול הזמנה / החזר
+              </button>
+            </section>
+          ))}
         </div>
+
+        {cancelOpen && (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,0.4)" }} onClick={() => !saving && setCancelOpen(false)}>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="ביטול הזמנה / החזר"
+              className="w-full max-w-md rounded-2xl shadow-xl p-5 flex flex-col gap-4"
+              style={{ background: "var(--cream)", border: "1px solid var(--border)" }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex flex-col gap-1">
+                <h3 className="font-extrabold text-lg" style={{ color: "var(--text)" }}>ביטול הזמנה / החזר</h3>
+                <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+                  {order.customerName} · הזמנה #{order.id.slice(-6).toUpperCase()} · שולם ₪{order.total}
+                </p>
+              </div>
+
+              <Field label="כמה כסף זוכה הלקוח? (₪)">
+                <input
+                  className={inputCls}
+                  style={{ ...inputStyle, background: "#fff" }}
+                  type="number" min={0} step="any" inputMode="decimal" autoFocus
+                  value={refund}
+                  placeholder={`לדוגמה ${order.total}`}
+                  onChange={(e) => setRefund(e.target.value)}
+                />
+              </Field>
+              <div className="flex gap-2 flex-wrap -mt-2">
+                {[order.total, round(order.total - order.delivery), 0]
+                  .filter((v, i, a) => v >= 0 && a.indexOf(v) === i)
+                  .map((v) => (
+                    <button key={v} type="button" onClick={() => setRefund(String(v))}
+                      className="px-3 py-1 rounded-lg text-xs border hover:opacity-70"
+                      style={{ borderColor: "var(--border)", color: "var(--text)" }}>
+                      {v === order.total ? `כל הסכום (₪${v})` : v === 0 ? "ללא זיכוי (₪0)" : `בלי המשלוח (₪${v})`}
+                    </button>
+                  ))}
+              </div>
+
+              {paid ? (
+                <label className="flex items-start gap-2 text-sm cursor-pointer" style={{ color: "var(--text)" }}>
+                  <input type="checkbox" className="w-4 h-4 mt-0.5" checked={restock} onChange={(e) => setRestock(e.target.checked)} />
+                  <span>
+                    להחזיר את הפריטים למלאי ({order.items.reduce((s, i) => s + i.quantity, 0)} יח׳)
+                    <span className="block text-xs" style={{ color: "var(--text-muted)" }}>הורידו את הסימון אם הפריטים לא חזרו אליכם או לא תקינים</span>
+                  </span>
+                </label>
+              ) : (
+                <p className="text-xs" style={{ color: "var(--text-muted)" }}>ההזמנה עוד לא אושרה, לכן המלאי לא ירד עבורה — אין מה להחזיר למלאי.</p>
+              )}
+
+              <Field label="סיבה / הערה (לא חובה)">
+                <textarea className={inputCls} style={{ ...inputStyle, background: "#fff" }} rows={2} maxLength={300} value={cancelNote} onChange={(e) => setCancelNote(e.target.value)} />
+              </Field>
+
+              <p className="text-xs p-3 rounded-xl" style={{ background: "#fffbeb", color: "#92400e", border: "1px solid #f59e0b" }}>
+                את הזיכוי מבצעים ידנית (Hyp, מזומן, ביט...) — כאן רק נרשם הסכום, ותזכורת לזיכוי תתווסף למשימות (אייקון הצ׳אט למעלה). לא נשלח SMS ללקוח ושום דבר לא נשלח ל-HFD.
+                {order.shipmentNumber && ` המשלוח ${order.shipmentNumber} נשאר פתוח ב-HFD — אם צריך, יש לבטל אותו מולם (גם זה יתווסף למשימות).`}
+                {" "}ההזמנה תעבור ל״בוטלו״ ותצא מנתוני ההזמנות והמכירות.
+              </p>
+
+              {cancelError && <p role="alert" className="text-sm" style={{ color: "var(--maroon)" }}>{cancelError}</p>}
+              <div className="flex gap-3">
+                <button type="button" onClick={() => setCancelOpen(false)} disabled={saving} className="flex-1 py-3 rounded-xl border font-medium hover:opacity-70" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}>חזרה</button>
+                <button type="button" onClick={cancelOrder} disabled={saving} className="flex-1 py-3 rounded-xl font-bold disabled:opacity-50" style={{ background: "var(--maroon)", color: "#fff" }}>
+                  {saving ? "מבטל..." : refund.trim() !== "" && Number(refund) >= 0 ? `בטל הזמנה · זיכוי ₪${Number(refund)}` : "בטל הזמנה"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="px-5 py-4 border-t flex flex-col gap-2" style={{ borderColor: "var(--border)" }}>
           {error && <p role="alert" className="text-sm text-right" style={{ color: "var(--maroon)" }}>{error}</p>}

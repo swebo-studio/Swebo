@@ -3,6 +3,7 @@ import { usePathname } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import AdminLogoutButton from "@/components/AdminLogoutButton";
+import AdminTasks from "@/components/AdminTasks";
 import { useRef, useState } from "react";
 import { useDrawerScrollLock } from "@/lib/useDrawerScrollLock";
 
@@ -53,6 +54,16 @@ const NAV_ITEMS = [
         <path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2"/>
         <rect x="9" y="3" width="6" height="4" rx="1"/>
         <line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="16" x2="13" y2="16"/>
+      </svg>
+    ),
+  },
+  {
+    href: "/admin/exchanges",
+    label: "החלפות",
+    icon: (
+      <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
+        <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 014-4h14"/>
+        <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 01-4 4H3"/>
       </svg>
     ),
   },
@@ -199,6 +210,12 @@ export default function AdminShell({ children, analyticsOnly }: { children: Reac
         className="hidden md:flex w-56 flex-col border-l py-8 px-4 gap-2 sticky top-0 h-screen"
         style={{ background: "var(--cream-dark)", borderColor: "var(--border)" }}
       >
+        {/* The to-do notepad, beside the logo (lib/adminTasks) */}
+        {!analyticsOnly && (
+          <div className="absolute top-6 left-3">
+            <AdminTasks size={20} />
+          </div>
+        )}
         <AdminNav pathname={pathname} analyticsOnly={analyticsOnly} />
       </aside>
 
@@ -222,7 +239,8 @@ export default function AdminShell({ children, analyticsOnly }: { children: Reac
         <Link href="/">
           <Image src="/logo.png" alt="SWEBO" width={70} height={35} className="object-contain" />
         </Link>
-        <div className="w-9" />
+        {/* The to-do notepad, opposite the menu (lib/adminTasks) */}
+        {analyticsOnly ? <div className="w-9" /> : <AdminTasks />}
       </div>
 
       {/* Mobile drawer overlay */}

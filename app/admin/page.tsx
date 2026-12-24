@@ -8,11 +8,13 @@ import { earningsByMonth, monthKey, shippingByMonth } from "@/lib/shippingRevenu
 export const dynamic = "force-dynamic";
 
 export default async function AdminDashboard() {
-  const [orders, products] = await Promise.all([
+  const [orders, products, openExchanges] = await Promise.all([
     prisma.order.findMany({ orderBy: { createdAt: "desc" } }),
     prisma.product.findMany({
       include: { colors: { include: { sizes: { orderBy: [{ sortOrder: "asc" }, { size: "asc" }] } } } },
     }),
+    // Exchanges are their own category, apart from the order and sales figures
+    prisma.exchange.count({ where: { status: "open" } }),
   ]);
 
   const paidOrders = orders.filter((o) => o.status === "paid");
@@ -84,6 +86,23 @@ export default async function AdminDashboard() {
           <p className="font-extrabold text-lg">ניהול הזמנות</p>
           <p className="text-sm opacity-70">התקבל · ארוז · במשלוח · בוצע</p>
         </div>
+      </Link>
+
+      {/* Exchange requests — not orders, never in the sales figures */}
+      <Link
+        href="/admin/exchanges"
+        className="flex items-center justify-between p-4 rounded-2xl border mb-6 transition-opacity hover:opacity-80"
+        style={{ borderColor: "var(--border)", background: "var(--cream-dark)", color: "var(--text)" }}
+      >
+        <div className="flex items-center gap-2 text-sm font-medium">
+          {openExchanges > 0 && (
+            <span className="px-2 py-0.5 rounded-full text-xs font-extrabold" style={{ background: "var(--text)", color: "var(--cream)" }}>
+              {openExchanges}
+            </span>
+          )}
+          <span style={{ color: "var(--text-muted)" }}>{openExchanges > 0 ? "קריאות פתוחות" : "אין קריאות פתוחות"}</span>
+        </div>
+        <p className="font-extrabold">קריאות החלפה</p>
       </Link>
 
       {/* KPI cards */}

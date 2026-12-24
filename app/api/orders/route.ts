@@ -18,7 +18,10 @@ export async function GET() {
   if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
   const orders = await prisma.order.findMany({
-    include: { items: { include: { product: true } } },
+    include: {
+      items: { include: { product: true } },
+      exchanges: { select: { id: true, status: true }, orderBy: { createdAt: "asc" } },
+    },
     orderBy: { createdAt: "desc" },
   });
   return Response.json(orders);

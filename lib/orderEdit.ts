@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { snapshotImage } from "@/lib/orderItem";
 import { PAYMENT_METHODS, type PaymentMethod } from "@/lib/paymentMethods";
+import { orderCodShipment, orderHfdUpdate, orderMoneyDiff } from "@/lib/adminTasks";
 
 /**
  * An admin's edit of a placed order, and an order an admin creates by hand
@@ -21,7 +22,9 @@ import { PAYMENT_METHODS, type PaymentMethod } from "@/lib/paymentMethods";
  * coupon's share, which is not on any line — stays as a separate amount, so
  * subtotal = lines − discount and total = subtotal + delivery, the same sums
  * checkout makes. Editing never charges or refunds the customer: that stays in
- * Hyp.
+ * Hyp, and a paid order's changed total goes on the admin's notepad as a
+ * difference to charge or refund (lib/adminTasks), as does a change to an
+ * order HFD already has.
  *
  * Cash on delivery: the admin can make a home-delivery order cash on delivery
  * and type what the courier collects (codAmount). It is approved like a paid
@@ -135,15 +138,15 @@ export function parseOrderEdit(body: unknown): { ok: true; input: OrderEditInput
   return { ok: true, input: { customer, deliveryMode, pudoCodeDestination, pudoPointName, delivery, discount, codAmount, paymentMethod, autoHfd, items } };
 }
 
-type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
-type StockKey = { productId: string; color: string | null; size: string };
+export type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+export type StockKey = { productId: string; color: string | null; size: string };
 
 /**
  * Moves stock for one product/colour/size by `delta` (positive returns units,
  * negative takes them), with the same row choice fulfillPaidOrder makes. A
  * take only succeeds when the stock is there, checked in the UPDATE itself.
  */
-async function moveStock(tx: Tx, key: StockKey, delta: number, label: string) {
+export async function moveStock(tx: Tx, key: StockKey, delta: number, label: string) {
   if (delta === 0) return;
   const take = delta < 0;
   const n = Math.abs(delta);
@@ -231,6 +234,7 @@ export async function applyOrderEdit(orderId: string, input: OrderEditInput) {
     }
 
     const { subtotal, total } = sums(lines, input);
+    await notepadForEdit(tx, order, input, lines, total);
 
     const keptIds = new Set(lines.map((l) => l.id).filter(Boolean));
     await tx.orderItem.deleteMany({ where: { orderId, id: { notIn: [...keptIds] as string[] } } });
@@ -317,6 +321,7 @@ async function buildLines(tx: Tx, items: EditLineInput[], existing: Map<string, 
 }
 
 type OrderItemRow = Awaited<ReturnType<Tx["orderItem"]["findMany"]>>[number];
+type OrderRow = Awaited<ReturnType<Tx["order"]["findMany"]>>[number];
 
 /** subtotal = lines − discount and total = subtotal + delivery, as checkout sums them. */
 function sums(lines: { price: number; quantity: number }[], input: Pick<OrderEditInput, "discount" | "delivery">) {
@@ -328,6 +333,47 @@ function sums(lines: { price: number; quantity: number }[], input: Pick<OrderEdi
 }
 
 /** The customer and delivery columns, shared by an edit and a new order. */
+/**
+ * What an edit leaves the admin to do outside the site (lib/adminTasks):
+ * charge or refund a paid order's new total, and bring HFD up to date.
+ */
+async function notepadForEdit(
+  tx: Tx,
+  order: OrderRow & { items: OrderItemRow[] },
+  input: OrderEditInput,
+  lines: { productId: string | null; color: string | null; size: string; quantity: number }[],
+  total: number,
+) {
+  if (order.status !== "paid") return; // nothing was charged, nothing shipped
+  const next = { ...order, ...orderFields(input) };
+
+  // Cash on delivery is collected by the courier, so its amount is HFD's business, not a refund
+  if (order.codAmount == null) await orderMoneyDiff(tx, { ...next, manual: order.manual, paymentMethod: order.paymentMethod }, total - order.total);
+
+  const changes: string[] = [];
+  if (next.customerName !== order.customerName || next.customerPhone !== order.customerPhone) changes.push("פרטי הלקוח");
+  if (next.address !== order.address || next.city !== order.city || next.floor !== order.floor || next.apartment !== order.apartment) changes.push("כתובת");
+  if (next.deliveryMode !== order.deliveryMode || next.pudoCodeDestination !== order.pudoCodeDestination) changes.push("שיטת המשלוח");
+  const itemsKey = (items: typeof lines) => items.map((i) => `${i.productId}|${i.color}|${i.size}|${i.quantity}`).sort().join(",");
+  if (itemsKey(lines) !== itemsKey(order.items)) changes.push("פריטים");
+  if (next.codAmount !== order.codAmount) changes.push(`סכום הגבייה (עכשיו ₪${next.codAmount})`);
+
+  if (order.shipmentNumber) {
+    await orderHfdUpdate(tx, { id: order.id, customerName: next.customerName, shipmentNumber: order.shipmentNumber }, changes);
+    return;
+  }
+  // Cash on delivery: its shipment is opened by hand, so the site only knows
+  // from the notepad — still to open: that note gets the new details; already
+  // ticked off: HFD has the old ones.
+  if (order.codAmount != null && next.codAmount != null && changes.length > 0) {
+    const key = `order-hfd-open:${order.id}`;
+    const openNote = await tx.adminTask.findFirst({ where: { key, doneAt: null } });
+    const doneNote = openNote ? null : await tx.adminTask.findFirst({ where: { key, doneAt: { not: null } } });
+    if (openNote) await orderCodShipment(tx, { ...next, codAmount: next.codAmount });
+    else if (doneNote) await orderHfdUpdate(tx, { id: order.id, customerName: next.customerName, shipmentNumber: null }, changes);
+  }
+}
+
 function orderFields(input: OrderEditInput) {
   const self = input.deliveryMode === "self";
   const store = input.deliveryMode === "store";

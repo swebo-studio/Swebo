@@ -14,6 +14,15 @@ type BalanceState =
 const formatNumber = (n: number) => n.toLocaleString("he-IL");
 const creditsLabel = (n: number) => (n === 1 ? "קרדיט אחד" : `${formatNumber(n)} קרדיטים`);
 
+const EXCHANGE_PREVIEW = {
+  name: "ישראל ישראלי",
+  exchangeId: "X9Y8Z7",
+  orderId: "A1B2C3",
+  returnItems: "חולצה ירוקה (ירוק / M) x1",
+  newItems: "חולצה ירוקה (ירוק / L) x1",
+  shipment: "12345678",
+};
+
 const PREVIEW_VARS: Record<string, Record<string, string>> = {
   "sms.couponSignup": { code: "SWEBO-AB12CD" },
   "sms.couponReminder": { code: "SWEBO-AB12CD" },
@@ -46,6 +55,10 @@ const PREVIEW_VARS: Record<string, Record<string, string>> = {
   "sms.stagePackedPickup": { name: "ישראל ישראלי", orderId: "A1B2C3" },
   "sms.stageShippedPickup": { name: "ישראל ישראלי", orderId: "A1B2C3" },
   "sms.stageDonePickup": { name: "ישראל ישראלי", orderId: "A1B2C3" },
+  ...Object.fromEntries(
+    ["sms.exchangeOpened", "sms.exchangePacked", "sms.exchangeShipped", "sms.exchangeDelivered", "sms.exchangeReturnReceived", "sms.exchangeCancelled"]
+      .map((key) => [key, EXCHANGE_PREVIEW]),
+  ),
 };
 
 /** Templates in declaration order, bucketed under their group heading. */

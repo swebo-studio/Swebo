@@ -18,6 +18,16 @@ export const SMS_GROUP_STAGE_DELIVERY = "עדכוני סטטוס — משלוח 
 export const SMS_GROUP_STAGE_EPOST = "עדכוני סטטוס — משלוח לנקודת איסוף";
 export const SMS_GROUP_STAGE_PICKUP = "עדכוני סטטוס — איסוף עצמי";
 export const SMS_GROUP_PREORDER = "הזמנות מוקדמות";
+export const SMS_GROUP_EXCHANGE = "קריאות החלפה";
+
+const EXCHANGE_PLACEHOLDERS = [
+  { tag: "{name}", desc: "שם הלקוח" },
+  { tag: "{exchangeId}", desc: "מספר קריאת ההחלפה (6 ספרות אחרונות)" },
+  { tag: "{orderId}", desc: "מספר ההזמנה המקורית (6 ספרות אחרונות)" },
+  { tag: "{returnItems}", desc: "הפריטים שהלקוח מחזיר" },
+  { tag: "{newItems}", desc: "הפריטים החדשים שנשלחים ללקוח" },
+  { tag: "{shipment}", desc: "מספר המשלוח (ריק אם לא הוזן)" },
+];
 
 export const SMS_TEMPLATES: Record<string, SmsTemplateDef> = {
   "sms.couponSignup": {
@@ -86,6 +96,50 @@ export const SMS_TEMPLATES: Record<string, SmsTemplateDef> = {
       { tag: "{commission}", desc: "העמלה של יוצר התוכן מההזמנה" },
     ],
     group: SMS_GROUP_GENERAL,
+  },
+
+  // ── Exchanges ─────────────────────────────────────────────────────────
+  "sms.exchangeOpened": {
+    label: "קריאת החלפה נפתחה",
+    description: "נשלח ללקוח ברגע שפותחים בניהול קריאת החלפה להזמנה שלו",
+    default: "היי {name}! פתחנו עבורך קריאת החלפה #{exchangeId} להזמנה #{orderId} 🔄\nמוחזר אלינו: {returnItems}\nנשלח אליך: {newItems}\nנעדכן אותך בכל שלב. SWEBO",
+    placeholders: EXCHANGE_PLACEHOLDERS,
+    group: SMS_GROUP_EXCHANGE,
+  },
+  "sms.exchangePacked": {
+    label: "החלפה — המוצר החדש נארז",
+    description: "נשלח כשמסמנים בניהול שהמוצר החדש של קריאת ההחלפה נארז",
+    default: "היי {name}, המוצר החדש בקריאת ההחלפה #{exchangeId} נארז ויוצא אליך בקרוב 📦",
+    placeholders: EXCHANGE_PLACEHOLDERS,
+    group: SMS_GROUP_EXCHANGE,
+  },
+  "sms.exchangeShipped": {
+    label: "החלפה — המוצר החדש יצא למשלוח",
+    description: "נשלח כשמסמנים בניהול שהמוצר החדש של קריאת ההחלפה יצא למשלוח",
+    default: "היי {name}, המוצר החדש בקריאת ההחלפה #{exchangeId} יצא אליך למשלוח 🚚\n{newItems}",
+    placeholders: EXCHANGE_PLACEHOLDERS,
+    group: SMS_GROUP_EXCHANGE,
+  },
+  "sms.exchangeDelivered": {
+    label: "החלפה — המוצר החדש נמסר",
+    description: "נשלח כשמסמנים בניהול שהמוצר החדש של קריאת ההחלפה נמסר ללקוח",
+    default: "היי {name}, המוצר החדש בקריאת ההחלפה #{exchangeId} נמסר לך. תתחדש! 🖤 SWEBO",
+    placeholders: EXCHANGE_PLACEHOLDERS,
+    group: SMS_GROUP_EXCHANGE,
+  },
+  "sms.exchangeReturnReceived": {
+    label: "החלפה — המוצר המוחזר התקבל",
+    description: "נשלח כשמסמנים בניהול שהמוצר שהלקוח החזיר הגיע לסטודיו ונמצא תקין (מוצר שסומן כלא תקין לא שולח הודעה)",
+    default: "היי {name}, המוצר שהחזרת ({returnItems}) הגיע אלינו לסטודיו ונמצא תקין. תודה! SWEBO",
+    placeholders: EXCHANGE_PLACEHOLDERS,
+    group: SMS_GROUP_EXCHANGE,
+  },
+  "sms.exchangeCancelled": {
+    label: "קריאת החלפה בוטלה",
+    description: "נשלח כשמבטלים בניהול קריאת החלפה",
+    default: "היי {name}, קריאת ההחלפה #{exchangeId} להזמנה #{orderId} בוטלה. לכל שאלה אנחנו כאן. SWEBO",
+    placeholders: EXCHANGE_PLACEHOLDERS,
+    group: SMS_GROUP_EXCHANGE,
   },
 
   // ── Preorders ─────────────────────────────────────────────────────────

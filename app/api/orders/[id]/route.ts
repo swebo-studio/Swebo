@@ -28,6 +28,12 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await params;
+  // An exchange documents what happened to the order's goods and stock, so
+  // the order stays while one exists
+  const exchanges = await prisma.exchange.count({ where: { orderId: id } });
+  if (exchanges > 0) {
+    return Response.json({ error: "להזמנה יש קריאת החלפה — אי אפשר למחוק אותה" }, { status: 409 });
+  }
   await prisma.orderItem.deleteMany({ where: { orderId: id } });
   await prisma.order.delete({ where: { id } });
   return Response.json({ ok: true });

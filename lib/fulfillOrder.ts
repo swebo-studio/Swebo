@@ -3,6 +3,7 @@ import { notifyOrderConfirmation, notifyCodConfirmation, notifyStorePurchase, no
 import { shekels } from "@/lib/collab";
 import { createHFDShipment } from "@/lib/hfd";
 import { PREORDER_STAGE } from "@/lib/preorder";
+import { orderCodShipment } from "@/lib/adminTasks";
 import { orderItemName } from "@/lib/orderItem";
 import { sendMetaPurchase, type MetaBrowserContext } from "@/lib/metaCapi";
 
@@ -23,7 +24,10 @@ import { sendMetaPurchase, type MetaBrowserContext } from "@/lib/metaCapi";
  */
 export async function claimPaid(orderId: string, paymentId?: string | null): Promise<boolean> {
   const claimed = await prisma.order.updateMany({
-    where: { id: orderId, status: { not: "paid" } },
+    // A cancelled order stays cancelled: a payment confirmation arriving
+    // after an admin cancelled it (lib/orderCancel) must not take stock,
+    // text the customer and ship it again
+    where: { id: orderId, status: { notIn: ["paid", "cancelled"] } },
     data: { status: "paid", ...(paymentId ? { paymentId, codAmount: null } : {}) },
   });
   if (claimed.count === 0) return false;
@@ -181,6 +185,13 @@ export async function fulfillPaidOrder(orderId: string, browser?: MetaBrowserCon
     if (order.deliveryMode !== "store" && !order.manual) await sendMetaPurchase(order, browser);
   } catch (e) {
     console.error("[Post-payment] Meta Purchase failed:", order.id, e);
+  }
+
+  // Cash on delivery: the admin opens its shipment in HFD by hand, so it goes
+  // on the admin's notepad (a preorder's on release, below)
+  if (order.codAmount != null && order.orderStage !== PREORDER_STAGE && needsHFD(order)) {
+    await orderCodShipment(prisma, { ...order, codAmount: order.codAmount })
+      .catch((e) => console.error("[Post-payment] notepad note failed:", order.id, e));
   }
 
   // 4. Create HFD shipment — a preorder's waits until an admin releases it
@@ -357,6 +368,11 @@ export async function releasePreorder(orderId: string): Promise<ReleaseResult> {
     data: { orderStage: "received" },
   });
   if (count === 0) return { ok: false, error: "ההזמנה כבר שוחררה" };
+
+  if (order.codAmount != null && needsHFD(order)) {
+    await orderCodShipment(prisma, { ...order, codAmount: order.codAmount })
+      .catch((e) => console.error("[Preorder release] notepad note failed:", orderId, e));
+  }
 
   try {
     await notifyPreorderReleased({ ...order, shipmentNumber });

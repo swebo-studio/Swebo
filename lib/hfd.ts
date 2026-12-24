@@ -64,6 +64,8 @@ export async function createHFDShipment(order: {
   total: number;
   pudoCodeDestination?: number;
   isEpost?: boolean;
+  /** The label's remark; "הזמנה #XXXXXX" when not given */
+  remarks?: string;
 }): Promise<HFDShipmentResult | null> {
   if (!HFD_CLIENT_NUMBER) return null; // Not configured
 
@@ -97,7 +99,7 @@ export async function createHFDShipment(order: {
     telFirst: order.customerPhone.replace(/\D/g, "").slice(0, 20),
     telSecond: "",
     addressRemarks: "",
-    shipmentRemarks: `הזמנה #${order.id.slice(-6).toUpperCase()}`,
+    shipmentRemarks: order.remarks ?? `הזמנה #${order.id.slice(-6).toUpperCase()}`,
     referenceNum1: order.id.slice(-12),
     referenceNum2: "",
     futureDate: "",

@@ -1,17 +1,20 @@
 "use client";
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import { CHANNEL_LABEL, channelOf } from "@/lib/channel";
 import ConfirmModal from "@/components/ConfirmModal";
 import OrderEditor from "@/components/OrderEditor";
 import { PREORDER_STAGE, preorderEstimate } from "@/lib/preorder";
 import { orderItemName, orderItemImage } from "@/lib/orderItem";
 import { PAYMENT_METHOD_LABEL } from "@/lib/paymentMethods";
+import { notifyTasksChanged } from "@/lib/adminTasksClient";
 
 const STAGE_ICONS: Record<string, React.ReactNode> = {
   preorder: <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>,
   received: <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0018 9h-1.26A8 8 0 103 16.29"/></svg>,
   packed:   <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>,
   shipped:  <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>,
+  cancelled: <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>,
   done:     <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 11-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>,
 };
 
@@ -21,6 +24,8 @@ const STAGES = [
   { key: "packed",   label: "ארוז" },
   { key: "shipped",  label: "במשלוח" },
   { key: "done",     label: "בוצע" },
+  // Not a stage: orders an admin cancelled (or HFD did), at whatever stage they were
+  { key: "cancelled", label: "בוטלו" },
 ] as const;
 type Stage = typeof STAGES[number]["key"];
 
@@ -31,6 +36,7 @@ const NEXT_STAGE: Record<Stage, Stage | null> = {
   packed:   "shipped",
   shipped:  "done",
   done:     null,
+  cancelled: null,
 };
 
 const HFD_BASE = "https://api.hfd.co.il/rest/v2";
@@ -109,7 +115,16 @@ interface Order {
   paymentMethod: string | null;
   autoHfd: boolean | null;
   items: OrderItem[];
+  /** Exchange requests opened against this order (/admin/exchanges) */
+  exchanges?: { id: string; status: string }[];
+  /** "ביטול הזמנה / החזר" in the editor (lib/orderCancel) */
+  cancelledAt: string | null;
+  refundAmount: number | null;
+  cancelNote: string | null;
+  cancelRestocked: boolean;
 }
+
+const EXCHANGE_STATUS_LABEL: Record<string, string> = { open: "פתוחה", done: "הושלמה", cancelled: "בוטלה" };
 
 /** How the order was paid, for the order's details */
 function paymentLabel(order: Pick<Order, "manual" | "paymentMethod" | "codAmount">): string {
@@ -118,7 +133,13 @@ function paymentLabel(order: Pick<Order, "manual" | "paymentMethod" | "codAmount
   return "אשראי באתר (Hyp)";
 }
 
+// useSearchParams (a notepad note's ?order= link) needs a Suspense boundary
 export default function AdminOrdersPage() {
+  return <Suspense fallback={null}><OrdersPage /></Suspense>;
+}
+
+function OrdersPage() {
+  const params = useSearchParams();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeStage, setActiveStage] = useState<Stage>("received");
@@ -151,6 +172,21 @@ export default function AdminOrdersPage() {
   }, []);
 
   useEffect(() => { loadOrders(); }, [loadOrders]);
+
+  // ?order=<id> (a link from the notepad): open that order where it is
+  const linkedOrder = params.get("order");
+  useEffect(() => {
+    if (!linkedOrder || loading) return;
+    const o = orders.find((x) => x.id === linkedOrder);
+    if (!o) return;
+    setQuery("");
+    setMetaAdsOnly(false);
+    if (o.status === "pending") setPendingCollapsed(false);
+    else setActiveStage(o.status === "cancelled" ? "cancelled" : o.orderStage);
+    setExpandedId(o.id);
+    // Only on arriving, not on every later change to the list
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedOrder, loading]);
 
   async function advanceStage(order: Order) {
     const next = NEXT_STAGE[order.orderStage];
@@ -196,6 +232,8 @@ export default function AdminOrdersPage() {
       setOrders((prev) =>
         prev.map((o) => o.id === order.id ? { ...o, status: "paid", ...(data?.orderStage ? { orderStage: data.orderStage } : {}) } : o)
       );
+      // A cash-on-delivery approval adds an HFD note
+      notifyTasksChanged();
     }
     setMarkingPaid(null);
   }
@@ -234,6 +272,7 @@ export default function AdminOrdersPage() {
     setSelected((prev) => new Set([...prev].filter((id) => !released.includes(id))));
     setReleasing((prev) => new Set([...prev].filter((id) => !ids.includes(id))));
     setReleaseSummary({ released: released.length, failed: ids.length - released.length });
+    if (released.length > 0) notifyTasksChanged();
   }
 
   function toggleSelected(id: string) {
@@ -260,9 +299,14 @@ export default function AdminOrdersPage() {
   }
 
   async function deleteOrder(order: Order) {
-    await fetch(`/api/orders/${order.id}`, { method: "DELETE" });
-    setOrders((prev) => prev.filter((o) => o.id !== order.id));
+    const res = await fetch(`/api/orders/${order.id}`, { method: "DELETE" }).catch(() => null);
     setPendingDelete(null);
+    if (!res?.ok) {
+      const data = res ? await res.json().catch(() => ({})) : {};
+      window.alert(data.error ?? "מחיקת ההזמנה נכשלה");
+      return;
+    }
+    setOrders((prev) => prev.filter((o) => o.id !== order.id));
   }
 
   const searching = query.trim().length > 0;
@@ -273,8 +317,9 @@ export default function AdminOrdersPage() {
   const matching = orders.filter((o) => (!searching || matchesQuery(o, query)) && (!metaAdsOnly || isMetaAd(o)));
 
   const pendingOrders = matching.filter((o) => o.status === "pending");
-  const byStage = (stage: Stage) =>
-    matching.filter((o) => o.status === "paid" && o.orderStage === stage);
+  const byStage = (stage: Stage) => stage === "cancelled"
+    ? matching.filter((o) => o.status === "cancelled")
+    : matching.filter((o) => o.status === "paid" && o.orderStage === stage);
 
   const stageCount = (stage: Stage) => byStage(stage).length;
   const visible = byStage(activeStage);
@@ -355,6 +400,12 @@ export default function AdminOrdersPage() {
         onClose={() => setEditing(null)}
         onSaved={(saved) => {
           setOrders((prev) => prev.map((o) => (o.id === saved.id ? { ...o, ...(saved as unknown as Order) } : o)));
+          // Just cancelled: show it where it went
+          if (saved.status === "cancelled" && editing.status !== "cancelled") {
+            setActiveStage("cancelled");
+            setExpandedId(saved.id);
+            setPendingCollapsed(true);
+          }
           setEditing(null);
         }}
       />
@@ -644,7 +695,8 @@ export default function AdminOrdersPage() {
               <tbody>
                 {visible.map((order) => {
                   const isExpanded = expandedId === order.id;
-                  const next = NEXT_STAGE[order.orderStage];
+                  // A cancelled order moves nowhere from its tab
+                  const next = order.status === "cancelled" ? null : NEXT_STAGE[order.orderStage];
                   const nextLabel = next ? STAGES.find((s) => s.key === next)?.label : null;
                   return (
                     <React.Fragment key={order.id}>
@@ -695,7 +747,16 @@ export default function AdminOrdersPage() {
                         <td className="px-4 py-3 text-xs whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
                           {deliveryModeLabel(order)}
                         </td>
-                        <td className="px-4 py-3 font-bold whitespace-nowrap" style={{ color: "var(--text)" }}>₪{order.total}</td>
+                        <td className="px-4 py-3 font-bold whitespace-nowrap" style={{ color: "var(--text)" }}>
+                          {order.status === "cancelled" ? (
+                            <>
+                              <span className="line-through font-normal" style={{ color: "var(--text-muted)" }}>₪{order.total}</span>
+                              <span className="block text-xs" style={{ color: "var(--maroon)" }}>
+                                {order.refundAmount != null ? `זוכה ₪${order.refundAmount}` : "בוטלה"}
+                              </span>
+                            </>
+                          ) : `₪${order.total}`}
+                        </td>
                         <td className="px-4 py-3 whitespace-nowrap">
                           <SourceBadge order={order} />
                         </td>
@@ -703,7 +764,7 @@ export default function AdminOrdersPage() {
                           {new Date(order.createdAt).toLocaleDateString("he-IL", { day: "numeric", month: "numeric" })}
                         </td>
                         <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                          {order.orderStage === PREORDER_STAGE && (
+                          {order.orderStage === PREORDER_STAGE && order.status !== "cancelled" && (
                             <div className="flex flex-col items-start gap-1">
                               <button
                                 onClick={() => setPendingRelease([order])}
@@ -735,6 +796,17 @@ export default function AdminOrdersPage() {
                         <tr style={{ borderBottom: "1px solid var(--border)", background: "var(--cream)" }}>
                           <td colSpan={columnCount} className="px-4 py-4 text-right">
                             <div className="flex flex-col gap-3 max-w-xl mr-0 ml-auto">
+                              {/* Cancelled: when, what was refunded, and the stock */}
+                              {order.status === "cancelled" && (
+                                <div className="text-xs px-3 py-2 rounded-xl border flex flex-col gap-0.5" style={{ borderColor: "var(--maroon)", background: "#fdf2f2", color: "var(--maroon)" }}>
+                                  <p className="font-bold text-sm">
+                                    ההזמנה בוטלה{order.cancelledAt ? ` ב-${new Date(order.cancelledAt).toLocaleDateString("he-IL")}` : ""}
+                                    {order.refundAmount != null ? ` · זוכה ₪${order.refundAmount} מתוך ₪${order.total}` : " דרך HFD"}
+                                  </p>
+                                  {order.cancelledAt && <p>{order.cancelRestocked ? "הפריטים הוחזרו למלאי" : "הפריטים לא הוחזרו למלאי"}</p>}
+                                  {order.cancelNote && <p>הערה: {order.cancelNote}</p>}
+                                </div>
+                              )}
                               {/* Where the customer came from */}
                               <p className="text-xs flex items-center gap-2 flex-wrap" style={{ color: "var(--text-muted)" }}>
                                 <span className="font-bold" style={{ color: "var(--text)" }}>מקור ההזמנה:</span>
@@ -823,14 +895,14 @@ export default function AdminOrdersPage() {
                               )}
 
                               {/* Cash on delivery: the admin opens the shipment in HFD */}
-                              {order.codAmount != null && !order.shipmentNumber && (
+                              {order.codAmount != null && !order.shipmentNumber && order.status !== "cancelled" && (
                                 <p className="text-xs px-3 py-2 rounded-xl" style={{ background: "#fffbeb", color: "#92400e", border: "1px solid #f59e0b" }}>
                                   הזמנה במזומן לשליח — יש לפתוח את המשלוח ידנית ב-HFD עם גביית מזומן של ₪{order.codAmount}.
                                 </p>
                               )}
 
                               {/* Retry HFD: a shipment HFD refused (preorders ship on release, cash on delivery by hand) */}
-                              {order.deliveryMode !== "self" && order.deliveryMode !== "store" && !order.shipmentNumber && order.orderStage !== PREORDER_STAGE && order.codAmount == null && (
+                              {order.status !== "cancelled" && order.deliveryMode !== "self" && order.deliveryMode !== "store" && !order.shipmentNumber && order.orderStage !== PREORDER_STAGE && order.codAmount == null && (
                                 <div className="flex flex-col gap-1">
                                   <button
                                     onClick={() => setPendingShip(order)}
@@ -854,6 +926,24 @@ export default function AdminOrdersPage() {
                               >
                                 ערוך הזמנה
                               </button>
+
+                              {/* Exchanges — kept apart from orders, on their own page */}
+                              {(order.exchanges ?? []).length > 0 && (
+                                <div className="text-xs px-3 py-2 rounded-xl border" style={{ borderColor: "var(--border)", color: "var(--text)" }}>
+                                  {(order.exchanges ?? []).map((ex) => (
+                                    <a key={ex.id} href="/admin/exchanges" className="block underline hover:opacity-70">
+                                      קריאת החלפה #{ex.id.slice(-6).toUpperCase()} — {EXCHANGE_STATUS_LABEL[ex.status] ?? ex.status}
+                                    </a>
+                                  ))}
+                                </div>
+                              )}
+                              {order.status !== "cancelled" && <a
+                                href={`/admin/exchanges?order=${order.id}`}
+                                className="w-full py-2.5 rounded-xl text-sm font-bold border text-center transition-opacity hover:opacity-70"
+                                style={{ borderColor: "var(--text)", color: "var(--text)", background: "transparent" }}
+                              >
+                                פתח קריאת החלפה
+                              </a>}
 
                               {/* Delete */}
                               <button
