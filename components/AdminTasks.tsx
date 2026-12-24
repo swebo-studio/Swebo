@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { ADMIN_TASKS_EVENT } from "@/lib/adminTasksClient";
 
 /**
@@ -110,7 +111,10 @@ export default function AdminTasks({ size = 22 }: { size?: number }) {
         )}
       </button>
 
-      {open && (
+      {/* Portalled to <body>: the sticky sidebar and top bar are stacking
+          contexts, which would leave the page's own layered elements (the
+          orders search bar, tab badges) painting over the panel */}
+      {open && createPortal(
         <div className="fixed inset-0 z-[55] flex" onClick={() => setOpen(false)}>
           <div className="absolute inset-0 bg-black/40" />
           {/* Opens from the left, opposite the menu */}
@@ -156,7 +160,8 @@ export default function AdminTasks({ size = 22 }: { size?: number }) {
               )}
             </div>
           </aside>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

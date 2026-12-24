@@ -359,6 +359,9 @@ async function notepadForEdit(
   if (next.codAmount !== order.codAmount) changes.push(`סכום הגבייה (עכשיו ₪${next.codAmount})`);
 
   if (order.shipmentNumber) {
+    // A delivered order's shipment is over: an edit to it (a returned item
+    // taken off) is about money and stock, not about HFD
+    if (order.orderStage === "done") return;
     await orderHfdUpdate(tx, { id: order.id, customerName: next.customerName, shipmentNumber: order.shipmentNumber }, changes);
     return;
   }
